@@ -12,7 +12,6 @@
 #   See the License for the specific language governing permissions and
 #   limitations under the License.
 
-import numpy as np
 import pytensor
 import pytest
 
@@ -106,23 +105,6 @@ class TestRVsAssignmentCompound:
                 step2 = NUTS([c2])
                 step = CompoundStep([step1, step2])
             assert {m.rvs_to_values[c1], m.rvs_to_values[c2]} == set(step.vars)
-
-
-@pytest.mark.parametrize("sampler", [Metropolis, Slice])
-@pytest.mark.parametrize("shape", [(), (2,)])
-def test_sampler_stats_match_metadata(sampler, shape):
-    with pm.Model() as model:
-        pm.Normal("x", shape=shape)
-        step = sampler(rng=42)
-        point = model.initial_point()
-        for _ in range(2):
-            point, (stats,) = step.step(point)
-            assert stats.keys() == step.stats_dtypes_shapes.keys()
-            for name, (dtype, shape_spec) in step.stats_dtypes_shapes.items():
-                value = np.asarray(stats[name])
-                assert np.can_cast(value.dtype, dtype, casting="safe"), name
-                assert value.shape == tuple(shape_spec), name
-            step.stop_tuning()
 
 
 class TestStatsMetadata:

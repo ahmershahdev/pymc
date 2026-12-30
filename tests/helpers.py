@@ -31,6 +31,7 @@ from pytensor.gradient import verify_grad as at_verify_grad
 
 import pymc as pm
 
+from pymc.step_methods.compound import flatten_steps
 from pymc.step_methods.state import equal_dataclass_values
 from pymc.testing import fast_unstable_sampling_mode
 from tests.models import mv_simple, mv_simple_coarse
@@ -128,14 +129,22 @@ class StepMethodTester:
             s = stat(group[var].sel(chain=0), axis=0)
             assert_array_less(np.abs(s.values - value), bound)
 
-    def check_stat_dtype(self, step, idata):
-        # TODO: This check does not confirm the announced dtypes are correct as the
-        #  sampling machinery will convert them automatically.
-        for stats_dtypes in getattr(step, "stats_dtypes", []):
-            for stat, dtype in stats_dtypes.items():
-                if stat == "tune":
+    def check_stat_dtype(self, step, stats):
+        for i, (sampler, values) in enumerate(zip(flatten_steps(step), stats, strict=True)):
+            metadata = sampler.stats_dtypes_shapes
+            expected = set(metadata)
+            if i < len(stats) - 1:
+                expected.discard("model_logp")
+            assert values.keys() == expected
+            for name, value in values.items():
+                dtype, shape = metadata[name]
+                if shape is None:
+                    assert value is None or isinstance(value, dtype), name
                     continue
-                assert idata.sample_stats[stat].dtype == np.dtype(dtype)
+                array = np.asarray(value)
+                assert array.shape == tuple(shape), name
+                assert (array.dtype == bool) == (np.dtype(dtype) == bool), name
+                assert np.can_cast(array.dtype, dtype, casting="safe"), name
 
     def step_continuous(self, step_fn, draws, chains=1, tune=1000):
         start, model, (mu, C) = mv_simple()
@@ -149,7 +158,8 @@ class StepMethodTester:
             assert equal_sampling_states(step.sampling_state, orig_state)
 
             ip = model.initial_point()
-            value1, _ = step.step(ip)
+            value1, stats = step.step(ip)
+            self.check_stat_dtype(step, stats)
             final_state = step.sampling_state
             step.sampling_state = orig_state
 
@@ -176,7 +186,6 @@ class StepMethodTester:
             assert idata.posterior.sizes["chain"] == chains
             assert idata.posterior.sizes["draw"] == draws
             self.check_stat(check, idata)
-            self.check_stat_dtype(idata, step)
 
             curr_state = step.sampling_state
             assert not equal_sampling_states(orig_state, curr_state)

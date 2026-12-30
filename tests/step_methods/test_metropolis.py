@@ -338,7 +338,8 @@ class TestStepMetropolis(StepMethodTester):
                 random_seed=1,
             )
             self.check_stat(check, idata)
-            self.check_stat_dtype(idata, step)
+            _, stats = step.step(model.initial_point())
+            self.check_stat_dtype(step, stats)
 
     @pytest.mark.parametrize("proposal", ["uniform", "proportional"])
     def test_step_categorical(self, proposal):
@@ -357,7 +358,8 @@ class TestStepMetropolis(StepMethodTester):
                 random_seed=1,
             )
             self.check_stat(check, idata)
-            self.check_stat_dtype(idata, step)
+            _, stats = step.step(model.initial_point())
+            self.check_stat_dtype(step, stats)
 
     @pytest.mark.parametrize(
         "step_fn, draws",
