@@ -57,6 +57,7 @@ from pymc.backends import (
 )
 from pymc.backends.arviz import patch_nutpie_idata
 from pymc.backends.base import IBaseTrace, MultiTrace, _choose_chains
+from pymc.backends.ndarray import NDArray
 from pymc.blocking import DictToArrayBijection
 from pymc.exceptions import SamplingError
 from pymc.initial_point import PointType, StartDict, make_initial_point_fns_per_chain
@@ -928,6 +929,14 @@ def sample(
     joined_blas_limiter, cores, num_blas_cores_per_worker = setup_cores_blas_cores(
         blas_cores, chains, cores, mp_ctx
     )
+
+    if isinstance(trace, NDArray) and trace.ragged_vars:
+        if cores > 1:
+            raise ValueError(
+                "Ragged traces require cores=1 because parallel chains use fixed-size buffers."
+            )
+        if compute_convergence_checks:
+            raise ValueError("Ragged traces require compute_convergence_checks=False.")
 
     if random_seed == -1:
         raise ValueError(

@@ -36,10 +36,29 @@ class NDArray(base.BaseTrace):
     vars: list of variables
         Sampling values will be stored for these variables. If None,
         `model.unobserved_RVs` is used.
+    ragged_vars : str or sequence of str, optional
+        Names of variables whose shape can vary between draws. Each draw
+        stores a separate array in an object cell. Use a step method that
+        jointly updates the size and values, with ``cores=1`` and
+        ``compute_convergence_checks=False``. Include any transformed
+        variables and deterministics that also change shape. Object arrays
+        do not support the usual rectangular diagnostics or NetCDF export.
     """
 
-    def __init__(self, name=None, model=None, vars=None, test_point=None, **kwargs):
+    def __init__(
+        self, name=None, model=None, vars=None, test_point=None, *, ragged_vars=(), **kwargs
+    ):
         super().__init__(name, model, vars, test_point, **kwargs)
+        self.ragged_vars = frozenset([ragged_vars] if isinstance(ragged_vars, str) else ragged_vars)
+        if self.ragged_vars:
+            unknown = self.ragged_vars.difference(self.varnames)
+            if unknown:
+                raise ValueError(f"Unknown ragged variables: {sorted(unknown)}")
+            self.var_shapes = {**self.var_shapes, **dict.fromkeys(self.ragged_vars, ())}
+            self.var_dtypes = {
+                **self.var_dtypes,
+                **dict.fromkeys(self.ragged_vars, np.dtype(object)),
+            }
         self.draw_idx = 0
         self.draws = None
         self.samples = {}
@@ -71,10 +90,13 @@ class NDArray(base.BaseTrace):
                 old_var_samples = self.samples[varname]
                 new_var_samples = np.zeros((draws, *shape), self.var_dtypes[varname])
                 self.samples[varname] = np.concatenate((old_var_samples, new_var_samples), axis=0)
-        else:  # Otherwise, make array of zeros for each variable.
+        else:
             self.draws = draws
-            for varname, shape in self.var_shapes.items():
-                self.samples[varname] = np.empty((draws, *shape), dtype=self.var_dtypes[varname])
+            # A supplied backend is shallow-copied for each chain.
+            self.samples = {
+                name: np.empty((draws, *shape), dtype=self.var_dtypes[name])
+                for name, shape in self.var_shapes.items()
+            }
 
         if sampler_vars is None:
             return
@@ -107,6 +129,10 @@ class NDArray(base.BaseTrace):
         draw_idx = self.draw_idx
         for varname, value in zip(self.varnames, self.fn(*point.values())):
             samples[varname][draw_idx] = value
+        if self.ragged_vars:
+            # The compiled trace function can return borrowed arrays.
+            for varname in self.ragged_vars:
+                samples[varname][draw_idx] = samples[varname][draw_idx].copy()
 
         if sampler_stats is not None:
             for data, vars in zip(self._stats, sampler_stats):
@@ -171,6 +197,7 @@ class NDArray(base.BaseTrace):
             fn=self.fn,
             var_shapes=self.var_shapes,
             var_dtypes=self.var_dtypes,
+            ragged_vars=self.ragged_vars,
         )
         sliced.chain = self.chain
         sliced.samples = {varname: values[idx] for varname, values in self.samples.items()}

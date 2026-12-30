@@ -16,7 +16,10 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
+import pymc as pm
+
 from pymc.backends import base, ndarray
+from pymc.step_methods import BlockedStep
 from tests.backends import fixtures as bf
 
 STATS1 = [{"a": np.float64, "b": bool}]
@@ -28,6 +31,83 @@ STATS2 = [
         "b": np.int64,
     },
 ]
+
+
+class VariableLengthStep(BlockedStep):
+    stats_dtypes_shapes = {"length": (np.int64, [])}
+
+    def __init__(self):
+        self.vars = pm.modelcontext(None).value_vars
+
+    def step(self, point):
+        n = self.rng.integers(1, 5)
+        values = self.rng.normal(size=n)
+        return {"n": np.asarray(n), "x": values}, [{"length": n}]
+
+
+class TestRaggedTrace:
+    @pytest.fixture
+    def model(self):
+        with pm.Model() as model:
+            n = pm.DiscreteUniform("n", 1, 4)
+            x = pm.Normal("x", size=n)
+            pm.Deterministic("total", x.sum())
+        return model
+
+    def test_sample(self, model):
+        with model:
+            backend = ndarray.NDArray(ragged_vars="x")
+            data = pm.sample(
+                draws=10,
+                tune=2,
+                chains=2,
+                cores=1,
+                step=VariableLengthStep(),
+                trace=backend,
+                random_seed=42,
+                discard_tuned_samples=False,
+                progressbar=False,
+                compute_convergence_checks=False,
+            )
+        assert not backend.samples
+        for group in (data.posterior, data.warmup_posterior):
+            assert group.x.dims == ("chain", "draw")
+            assert group.x.dtype == object
+            assert group.n.dtype != object
+            for idx, n in np.ndenumerate(group.n.values):
+                assert group.x.values[idx].shape == (n,)
+                npt.assert_allclose(group.x.values[idx].sum(), group.total.values[idx])
+        assert np.unique(data.posterior.n).size > 1
+        npt.assert_array_equal(data.posterior.n, data.sample_stats.length)
+
+    def test_record_copies_values(self, model):
+        trace = ndarray.NDArray(model=model, ragged_vars=["x"])
+        trace.setup(draws=2, chain=0)
+        x = np.ones(2)
+        trace.record({"n": np.array(2), "x": x}, in_warmup=False)
+        x[:] = 0
+        trace.record({"n": np.array(1), "x": x[:1]}, in_warmup=False)
+        trace.close()
+        npt.assert_array_equal(trace.point(0)["x"], [1, 1])
+        npt.assert_array_equal(trace[1:].point(0)["x"], [0])
+
+    @pytest.mark.parametrize(
+        "cores, checks, message",
+        [(2, False, "cores=1"), (1, True, "compute_convergence_checks=False")],
+    )
+    def test_incompatible_options(self, model, cores, checks, message):
+        with model, pytest.raises(ValueError, match=message):
+            pm.sample(
+                step=VariableLengthStep(),
+                trace=ndarray.NDArray(ragged_vars=["x"]),
+                chains=2,
+                cores=cores,
+                compute_convergence_checks=checks,
+            )
+
+    def test_unknown_name(self, model):
+        with pytest.raises(ValueError, match="missing"):
+            ndarray.NDArray(model=model, ragged_vars=["missing"])
 
 
 class TestNDArray0dSampling(bf.SamplingTestCase):
