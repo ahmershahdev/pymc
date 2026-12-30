@@ -23,6 +23,7 @@ import pymc as pm
 
 from pymc import sample_posterior_predictive, set_data
 from pymc.distributions.transforms import logodds
+from pymc.exceptions import ShapeError
 from pymc.model.transform.conditioning import (
     change_value_transforms,
     do,
@@ -65,6 +66,51 @@ def test_observe():
         m_old.compile_logp()({"x": 0.9, "y": 0.5, "z": 1.4}),
         m_new.compile_logp()({"x": 0.9}),
     )
+
+
+@pytest.mark.parametrize("transform", [do, observe])
+def test_transform_coords(transform):
+    with pm.Model(coords={"idx": ["a", "b"]}) as source:
+        x = pm.Normal("x", dims="idx")
+        z = pm.Normal("z", dims="idx")
+        pm.Deterministic("y", x + z, dims="idx")
+
+    labels = ["one", "two", "three"]
+    with transform(source, {x: [1.0, 2.0, 3.0]}, coords={"idx": labels}) as result:
+        prior = pm.sample_prior_predictive(draws=2, var_names=["y"], random_seed=42)
+
+    np.testing.assert_array_equal(prior.prior["y"].coords["idx"], labels)
+    assert result.dim_lengths["idx"].eval() == 3
+    assert source.coords["idx"] == ("a", "b")
+    assert source.dim_lengths["idx"].eval() == 2
+    with pytest.raises(ShapeError, match="idx"):
+        transform(source, {x: [1.0, 2.0]}, coords={"idx": labels})
+    with pytest.raises(ValueError, match="Unknown dimension"):
+        transform(source, {x: [1.0, 2.0]}, coords={"other": labels})
+
+
+@pytest.mark.parametrize("transform", [do, observe])
+def test_transform_coords_fixed_shape(transform):
+    with pm.Model(coords={"idx": range(2)}) as source:
+        x = pm.Normal("x", dims="idx")
+        z = pm.Normal("z", shape=2, dims="idx")
+        pm.Deterministic("y", x + z, dims="idx")
+
+    with pytest.raises(ShapeError, match="idx.*'z'"):
+        transform(source, {x: [1.0, 2.0, 3.0]}, coords={"idx": range(3)})
+
+
+@pytest.mark.parametrize("transform", [do, observe])
+def test_transform_data_coords(transform):
+    with pm.Model() as source:
+        data = pm.Data("data", [0.0, 1.0], dims="idx")
+        x = pm.Normal("x", data, dims="idx")
+
+    result = transform(source, {x: [1.0, 2.0]}, coords={"idx": ["first", "second"]})
+    assert result.coords["idx"] == ("first", "second")
+    assert source.coords["idx"] is None
+    with pytest.raises(ShapeError, match="idx"):
+        transform(source, {x: [1.0, 2.0]}, coords={"idx": [1, 2, 3]})
 
 
 def test_observe_minibatch():

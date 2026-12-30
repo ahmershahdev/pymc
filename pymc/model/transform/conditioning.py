@@ -18,9 +18,11 @@ from typing import Any, Union
 
 import pytensor
 
+from pytensor.compile import SharedVariable
 from pytensor.graph import Constant, ancestors
 from pytensor.tensor import TensorVariable
 
+from pymc.exceptions import ShapeError
 from pymc.logprob.transforms import Transform
 from pymc.model.core import BaseModel, Model
 from pymc.model.fgraph import (
@@ -43,8 +45,42 @@ from pymc.pytensorf import replace_vars_in_graphs, rvs_in_graph, toposort_replac
 from pymc.util import get_transformed_name, get_untransformed_name
 
 
+def _set_coords(model: Model, coords: Mapping[str, Sequence] | None) -> None:
+    if coords is None:
+        return
+    for name, values in coords.items():
+        if name not in model.dim_lengths:
+            raise ValueError(f"Unknown dimension {name!r}")
+        for var in model.data_vars + model.basic_RVs:
+            dims = model.named_vars_to_dims.get(var.name, ())
+            if name not in dims:
+                continue
+            data = model.rvs_to_values[var] if var in model.observed_RVs else var
+            axis = dims.index(name)
+            if isinstance(data, SharedVariable):
+                size = data.get_value(borrow=True).shape[axis]
+            else:
+                size = data.type.shape[axis]
+            if size is not None and size != len(values):
+                raise ShapeError(
+                    f"Coordinate length for {name!r} does not match {var.name!r}",
+                    actual=len(values),
+                    expected=size,
+                )
+        length = model.dim_lengths[name]
+        if isinstance(length, SharedVariable):
+            model.set_dim(name, len(values), coord_values=values)
+        elif len(values) == length.eval():
+            model.coords[name] = tuple(values)
+        else:
+            raise ShapeError(f"Cannot resize dimension {name!r} with a non-shared length")
+
+
 def observe(
-    model: Model, vars_to_observations: Mapping[Union["str", TensorVariable], Any]
+    model: Model,
+    vars_to_observations: Mapping[Union["str", TensorVariable], Any],
+    *,
+    coords: Mapping[str, Sequence] | None = None,
 ) -> Model:
     """Convert free RVs or Deterministics to observed RVs.
 
@@ -55,6 +91,9 @@ def observe(
         Dictionary that maps model variables (or names) to observed values.
         Observed values must have a shape and data type that is compatible
         with the original model variable.
+    coords : mapping, optional
+        Replacement coordinate values for existing dimensions in the new model.
+        Only dimensions with shared lengths can be resized.
 
     Returns
     -------
@@ -119,7 +158,9 @@ def observe(
 
     toposort_replace(fgraph, tuple(replacements.items()))
 
-    return model_from_fgraph(fgraph, mutate_fgraph=True)
+    model = model_from_fgraph(fgraph, mutate_fgraph=True)
+    _set_coords(model, coords)
+    return model
 
 
 def do(
@@ -128,6 +169,7 @@ def do(
     *,
     make_interventions_shared: bool = True,
     prune_vars: bool = False,
+    coords: Mapping[str, Sequence] | None = None,
 ) -> Model:
     """Replace model variables by intervention variables.
 
@@ -146,6 +188,9 @@ def do(
     prune_vars: bool, defaults to False
         Whether to prune model variables that are not connected to any observed variables,
         after the interventions.
+    coords : mapping, optional
+        Replacement coordinate values for existing dimensions in the new model.
+        Only dimensions with shared lengths can be resized.
 
     Returns
     -------
@@ -225,6 +270,7 @@ def do(
     toposort_replace(fgraph, tuple(replacements.items()))
 
     model = model_from_fgraph(fgraph, mutate_fgraph=True)
+    _set_coords(model, coords)
     if prune_vars:
         return prune_vars_detached_from_observed(model)
     return model
