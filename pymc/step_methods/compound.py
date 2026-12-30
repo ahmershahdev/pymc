@@ -106,7 +106,7 @@ class StepMethodState(DataClassState):
 
 
 class BlockedStep(ABC, WithSamplingState):
-    stats_dtypes: list[dict[str, type]] = []
+    stats_dtypes: list[dict[str, StatDtype]] = []
     """A list containing <=1 dictionary that maps stat names to dtypes.
 
     This attribute is deprecated.
@@ -378,7 +378,7 @@ def flatten_steps(step: BlockedStep | CompoundStep) -> list[BlockedStep]:
 class StatsBijection:
     """Map between a `list` of stats to `dict` of stats."""
 
-    def __init__(self, sampler_stats_dtypes: Sequence[Mapping[str, type]]) -> None:
+    def __init__(self, sampler_stats_dtypes: Sequence[Mapping[str, StatDtype]]) -> None:
         # Keep a list of flat vs. original stat names
         stat_groups = []
         for s, names_dtypes in enumerate(sampler_stats_dtypes):

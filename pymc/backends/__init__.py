@@ -77,7 +77,7 @@ from pytensor.tensor.variable import TensorVariable
 from pymc.backends.arviz import predictions_to_inference_data, to_inference_data
 from pymc.backends.base import BaseTrace, IBaseTrace
 from pymc.backends.ndarray import NDArray
-from pymc.blocking import PointType
+from pymc.blocking import PointType, StatDtype
 from pymc.model import Model
 from pymc.step_methods.compound import BlockedStep, CompoundStep
 
@@ -131,7 +131,7 @@ def _init_trace(
     *,
     expected_length: int,
     chain_number: int,
-    stats_dtypes: list[dict[str, type]],
+    stats_dtypes: list[dict[str, StatDtype]],
     trace: BaseTrace | None,
     model: Model,
     trace_vars: list[TensorVariable] | None = None,

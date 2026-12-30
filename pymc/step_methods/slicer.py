@@ -20,7 +20,7 @@ import numpy as np
 from rich.progress import TextColumn
 from rich.table import Column
 
-from pymc.blocking import RaveledVars, StatsType
+from pymc.blocking import RaveledVars, StatsDict, StatsType
 from pymc.initial_point import PointType
 from pymc.model import modelcontext
 from pymc.pytensorf import compile, join_nonshared_inputs, make_shared_replacements
@@ -203,7 +203,7 @@ class Slice(ArrayStepShared):
         if self.tune:
             self.n_tunes += 1
 
-        stats = {
+        stats: StatsDict = {
             "nstep_out": nstep_out,
             "nstep_in": nstep_in,
         }
