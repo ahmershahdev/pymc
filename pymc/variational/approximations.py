@@ -29,7 +29,6 @@ from pymc.variational import opvi
 from pymc.variational.opvi import (
     Approximation,
     Group,
-    NotImplementedInference,
     _known_scan_ignored_inputs,
     node_property,
 )
@@ -267,24 +266,13 @@ class EmpiricalGroup(Group):
         return draws
 
     def _new_initial(self, size, deterministic, more_replacements=None):
-        pytensor_condition_is_here = isinstance(deterministic, Variable)
         if size is None:
             size = 1
-        size = pt.as_tensor(size)
-        if pytensor_condition_is_here:
-            return pt.switch(
-                deterministic,
-                pt.repeat(self.mean.reshape((1, -1)), size, -1),
-                self.histogram[self.randidx(size)],
-            )
-        else:
-            if deterministic:
-                raise NotImplementedInference(
-                    "Deterministic sampling from a Histogram is broken in v4"
-                )
-                return pt.repeat(self.mean.reshape((1, -1)), size, -1)
-            else:
-                return self.histogram[self.randidx(size)]
+        if isinstance(deterministic, Variable):
+            return pt.switch(deterministic, self.mean, self.histogram[self.randidx(size)])
+        if deterministic:
+            return pt.broadcast_to(self.mean, (size, self.ddim))
+        return self.histogram[self.randidx(size)]
 
     @property
     def symbolic_random(self):

@@ -32,6 +32,31 @@ def test_empirical_does_not_support_inference_data():
             Empirical(trace)
 
 
+@pytest.mark.parametrize("size", [None, 3])
+def test_empirical_deterministic_samples(size):
+    with pm.Model():
+        x = pm.Normal("x", shape=2)
+        approx = Empirical(size=2)
+    approx.histogram.set_value(floatX([[1, 2], [3, 6]]))
+
+    samples = approx.sample_node(x, size=size, deterministic=True)
+    expected = [2, 4] if size is None else [[2, 4]] * size
+    np.testing.assert_array_equal(samples.eval(), expected)
+
+
+def test_empirical_symbolic_deterministic():
+    with pm.Model():
+        x = pm.Normal("x", shape=2)
+        approx = Empirical(size=2)
+    approx.histogram.set_value(floatX([[1, 2], [3, 6]]))
+
+    deterministic = pytensor.tensor.scalar(dtype="bool")
+    samples = approx.sample_node(x, size=3, deterministic=deterministic)
+    draw = pytensor.function([deterministic], samples)
+    np.testing.assert_array_equal(draw(True), [[2, 4]] * 3)
+    assert all(list(row) in ([1, 2], [3, 6]) for row in draw(False))
+
+
 def test_empirical_from_trace():
     with models.another_simple_model():
         step = pm.Metropolis()
