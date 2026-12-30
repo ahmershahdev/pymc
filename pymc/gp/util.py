@@ -19,12 +19,43 @@ import pytensor.tensor as pt
 
 from pytensor.compile import SharedVariable
 from pytensor.graph import ancestors
+from pytensor.graph.replace import graph_replace
 from pytensor.tensor.variable import TensorConstant
 
-from pymc.model.core import modelcontext
+from pymc.model.core import Model, modelcontext
 from pymc.pytensorf import compile
 
 JITTER_DEFAULT = 1e-6
+
+
+def _tag_gp_var(var):
+    if not hasattr(var.tag, "gp_origin"):
+        var.tag.gp_origin = object()
+    return var
+
+
+def _resolve_model_vars(*expressions, model=None):
+    """Bind named GP dependencies to their counterparts after cloning a model."""
+    if model is None:
+        model = Model.get_context(error_if_none=False)
+    if model is None:
+        return expressions
+
+    named = model.named_vars
+    tensors = [expr for expr in expressions if isinstance(expr, pt.TensorVariable)]
+    replacements = {}
+    for var in ancestors(tensors, blockers=set(named.values())):
+        target = named.get(var.name)
+        if target is var:
+            _tag_gp_var(var)
+        elif target is not None:
+            origin = getattr(var.tag, "gp_origin", None)
+            if origin is not None and origin is getattr(target.tag, "gp_origin", None):
+                replacements[var] = target
+    if not replacements:
+        return expressions
+    resolved = iter(graph_replace(tensors, replacements, strict=False))
+    return tuple(next(resolved) if isinstance(x, pt.TensorVariable) else x for x in expressions)
 
 
 def replace_with_values(vars_needed, replacements=None, model=None):
@@ -43,10 +74,11 @@ def replace_with_values(vars_needed, replacements=None, model=None):
         A PyMC model object
     """
     model = modelcontext(model)
+    vars_needed = _resolve_model_vars(*vars_needed, model=model)
 
     inputs, input_names = [], []
     for rv in ancestors(vars_needed):
-        if rv in model.named_vars.values() and not isinstance(rv, SharedVariable):
+        if rv in model.named_vars.values() and not isinstance(rv, SharedVariable | TensorConstant):
             inputs.append(rv)
             input_names.append(rv.name)
 

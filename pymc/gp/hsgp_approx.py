@@ -28,6 +28,7 @@ import pymc as pm
 from pymc.gp.cov import Covariance, Periodic
 from pymc.gp.gp import Base
 from pymc.gp.mean import Mean, Zero
+from pymc.gp.util import _resolve_model_vars
 
 TensorLike = np.ndarray | pt.TensorVariable
 BoundaryConditionType = Literal["dirichlet", "neumann", "dirichlet-neumann", "neumann-dirichlet"]
@@ -624,6 +625,7 @@ class HSGP(Base):
 
         """
         phi, sqrt_psd = self.prior_linearized(X)
+        phi, sqrt_psd = _resolve_model_vars(phi, sqrt_psd)
         self._sqrt_psd = sqrt_psd
 
         if self._parametrization == "noncentered":
@@ -643,6 +645,7 @@ class HSGP(Base):
             )
             f = self.mean_func(X) + phi @ self._beta
 
+        (f,) = _resolve_model_vars(f)
         self.f = pm.Deterministic(name, f, dims=dims)
         return self.f
 
@@ -685,6 +688,7 @@ class HSGP(Base):
             Dimension name for the GP random variable.
         """
         fnew = self._build_conditional(Xnew)
+        (fnew,) = _resolve_model_vars(fnew)
         return pm.Deterministic(name, fnew, dims=dims)
 
 
@@ -913,6 +917,7 @@ class HSGPPeriodic(Base):
             + phi_sin[..., 1:] @ (psd[1:] * self._beta[m:])  # type: ignore[index]
         )
 
+        (f,) = _resolve_model_vars(f)
         self.f = pm.Deterministic(name, f, dims=dims)
         return self.f
 
@@ -950,4 +955,5 @@ class HSGPPeriodic(Base):
             Dimension name for the GP random variable.
         """
         fnew = self._build_conditional(Xnew)
+        (fnew,) = _resolve_model_vars(fnew)
         return pm.Deterministic(name, fnew, dims=dims)

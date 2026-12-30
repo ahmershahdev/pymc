@@ -2150,7 +2150,7 @@ class TestModelCopy:
         )
 
     @pytest.mark.parametrize("copy_method", (copy.copy, copy.deepcopy))
-    def test_guassian_process_copy_failure(self, copy_method) -> None:
+    def test_gaussian_process_copy(self, copy_method) -> None:
         with pm.Model() as gaussian_process_model:
             ell = pm.Gamma("ell", alpha=2, beta=1)
             cov = 2 * pm.gp.cov.ExpQuad(1, ell)
@@ -2158,11 +2158,9 @@ class TestModelCopy:
             f = gp.prior("f", X=np.arange(10)[:, None])
             pm.Normal("y", f * 2)
 
-        with pytest.warns(
-            UserWarning,
-            match="Detected variables likely created by GP objects. Further use of these old GP objects should be avoided as it may reintroduce variables from the old model. See issue: https://github.com/pymc-devs/pymc/issues/6883",
-        ):
-            copy_method(gaussian_process_model)
+        with copy_method(gaussian_process_model) as copied:
+            gp.conditional("pred", Xnew=np.arange(3)[:, None])
+        copied.logp()
 
 
 class TestCoordVariableCollision:

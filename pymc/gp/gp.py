@@ -27,6 +27,8 @@ from pymc.gp.cov import BaseCovariance, Constant
 from pymc.gp.mean import Zero
 from pymc.gp.util import (
     JITTER_DEFAULT,
+    _resolve_model_vars,
+    _tag_gp_var,
     conditioned_vars,
     replace_with_values,
     stabilize,
@@ -45,6 +47,11 @@ class Base:
     def __init__(self, *, mean_func=Zero(), cov_func=Constant(0.0)):
         self.mean_func = mean_func
         self.cov_func = cov_func
+        # The first prior may be built after the model has been transformed.
+        model = pm.Model.get_context(error_if_none=False)
+        if model is not None:
+            for var in model.named_vars.values():
+                _tag_gp_var(var)
 
     def __add__(self, other):
         same_attrs = set(self.__dict__.keys()) == set(other.__dict__.keys())
@@ -129,8 +136,7 @@ class Latent(Base):
     def _build_prior(
         self, name, X, n_outputs=1, reparameterize=True, jitter=JITTER_DEFAULT, **kwargs
     ):
-        mu = self.mean_func(X)
-        cov = stabilize(self.cov_func(X), jitter)
+        mu, cov = _resolve_model_vars(self.mean_func(X), stabilize(self.cov_func(X), jitter))
         if reparameterize:
             if "dims" in kwargs:
                 v = pm.Normal(
@@ -193,7 +199,7 @@ class Latent(Base):
         f = self._build_prior(name, X, n_outputs, reparameterize, jitter, **kwargs)
 
         self.X = X
-        self.f = f
+        self.f = _tag_gp_var(f)
         self.n_outputs = n_outputs
 
         return f
@@ -262,6 +268,7 @@ class Latent(Base):
         """
         givens = self._get_given_vals(given)
         mu, cov = self._build_conditional(Xnew, *givens, jitter)
+        mu, cov = _resolve_model_vars(mu, cov)
         kwargs.setdefault("method", "svd")
         f = pm.MvNormal(name, mu=mu, cov=cov, **kwargs)
 
@@ -318,14 +325,15 @@ class TP(Latent):
         raise TypeError("Student's T processes aren't additive")
 
     def _build_prior(self, name, X, reparameterize=True, jitter=JITTER_DEFAULT, **kwargs):
-        mu = self.mean_func(X)
-        cov = stabilize(self.cov_func(X), jitter)
+        mu, cov, nu = _resolve_model_vars(
+            self.mean_func(X), stabilize(self.cov_func(X), jitter), self.nu
+        )
         if reparameterize:
             size = np.shape(X)[0]
-            v = pm.StudentT(name + "_rotated_", mu=0.0, sigma=1.0, nu=self.nu, size=size, **kwargs)
+            v = pm.StudentT(name + "_rotated_", mu=0.0, sigma=1.0, nu=nu, size=size, **kwargs)
             f = pm.Deterministic(name, mu + cholesky(cov).dot(v), dims=kwargs.get("dims", None))
         else:
-            f = pm.MvStudentT(name, nu=self.nu, mu=mu, scale=cov, **kwargs)
+            f = pm.MvStudentT(name, nu=nu, mu=mu, scale=cov, **kwargs)
         return f
 
     def prior(self, name, X, reparameterize=True, jitter=JITTER_DEFAULT, **kwargs):
@@ -354,7 +362,7 @@ class TP(Latent):
         """
         f = self._build_prior(name, X, reparameterize, jitter, **kwargs)
         self.X = X
-        self.f = f
+        self.f = _tag_gp_var(f)
         return f
 
     def _build_conditional(self, Xnew, X, f, jitter):
@@ -396,6 +404,7 @@ class TP(Latent):
         X = self.X
         f = self.f
         nu2, mu, cov = self._build_conditional(Xnew, X, f, jitter)
+        nu2, mu, cov = _resolve_model_vars(nu2, mu, cov)
         return pm.MvStudentT(name, nu=nu2, mu=mu, scale=cov, **kwargs)
 
 
@@ -499,6 +508,7 @@ class Marginal(Base):
         self.X = X
         self.y = y
         self.sigma = noise_func
+        mu, cov, y = _resolve_model_vars(mu, cov, y)
         if is_observed:
             return pm.MvNormal(name, mu=mu, cov=cov, observed=y, **kwargs)
         else:
@@ -595,6 +605,7 @@ class Marginal(Base):
         """
         givens = self._get_given_vals(given)
         mu, cov = self._build_conditional(Xnew, pred_noise, False, *givens, jitter)
+        mu, cov = _resolve_model_vars(mu, cov)
         return pm.MvNormal(name, mu=mu, cov=cov, **kwargs)
 
     def predict(
@@ -813,6 +824,7 @@ class MarginalApprox(Marginal):
         approx_loglik = self._build_marginal_likelihood_loglik(
             y=self.y, X=self.X, Xu=self.Xu, sigma=self.sigma, jitter=jitter
         )
+        (approx_loglik,) = _resolve_model_vars(approx_loglik)
         pm.Potential(f"marginalapprox_loglik_{name}", approx_loglik, **kwargs)
 
     def _build_conditional(
@@ -893,6 +905,7 @@ class MarginalApprox(Marginal):
         """
         givens = self._get_given_vals(given)
         mu, cov = self._build_conditional(Xnew, pred_noise, False, *givens, jitter)
+        mu, cov = _resolve_model_vars(mu, cov)
         return pm.MvNormal(name, mu=mu, cov=cov, **kwargs)
 
 
@@ -975,6 +988,7 @@ class LatentKron(Base):
         self.N = int(np.prod([len(X) for X in Xs]))
         mu = self.mean_func(cartesian(*Xs))
         chols = [cholesky(stabilize(cov(X), jitter)) for cov, X in zip(self.cov_funcs, Xs)]
+        mu, *chols = _resolve_model_vars(mu, *chols)
         v = pm.Normal(name + "_rotated_", mu=0.0, sigma=1.0, size=self.N, **kwargs)
         f = pm.Deterministic(
             name, mu + pt.flatten(kron_dot(chols, v)), dims=kwargs.get("dims", None)
@@ -1011,7 +1025,7 @@ class LatentKron(Base):
 
         f = self._build_prior(name, Xs, jitter, **kwargs)
         self.Xs = Xs
-        self.f = f
+        self.f = _tag_gp_var(f)
         return f
 
     def _build_conditional(self, Xnew, jitter):
@@ -1065,6 +1079,7 @@ class LatentKron(Base):
             constructor.
         """
         mu, cov = self._build_conditional(Xnew, jitter)
+        mu, cov = _resolve_model_vars(mu, cov)
         return pm.MvNormal(name, mu=mu, cov=cov, **kwargs)
 
 
@@ -1182,6 +1197,7 @@ class MarginalKron(Base):
         self.Xs = Xs
         self.y = y
         self.sigma = sigma
+        mu, y, sigma, *covs = _resolve_model_vars(mu, y, sigma, *covs)
         if is_observed:
             return pm.KroneckerNormal(name, mu=mu, covs=covs, sigma=sigma, observed=y, **kwargs)
         else:
@@ -1264,6 +1280,7 @@ class MarginalKron(Base):
             constructor.
         """
         mu, cov = self._build_conditional(Xnew, diag, pred_noise)
+        mu, cov = _resolve_model_vars(mu, cov)
         return pm.MvNormal(name, mu=mu, cov=cov, **kwargs)
 
     def predict(self, Xnew, point=None, diag=False, pred_noise=False, model=None):

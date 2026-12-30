@@ -11,7 +11,6 @@
 #   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #   See the License for the specific language governing permissions and
 #   limitations under the License.
-import warnings
 
 from copy import copy, deepcopy
 
@@ -23,6 +22,14 @@ from pytensor.graph.rewriting.basic import out2in
 from pymc.logprob.transforms import Transform
 from pymc.model.core import Model
 from pymc.pytensorf import find_rng_nodes, toposort_replace
+
+
+class _ModelGraph(FunctionGraph):
+    """Model metadata that must survive replacement of graph variables."""
+
+    _coords: dict[str, tuple | None]
+    _dim_lengths: dict[str, Variable]
+    _gp_origins: dict[str, object]
 
 
 class ModelVar(Op):
@@ -174,14 +181,6 @@ def fgraph_from_model(
             "Nested sub-models cannot be converted to fgraph. Convert the parent model instead"
         )
 
-    if any(
-        ("_rotated_" in var_name or "_hsgp_coeffs_" in var_name) for var_name in model.named_vars
-    ):
-        warnings.warn(
-            "Detected variables likely created by GP objects. Further use of these old GP objects should be avoided as it may reintroduce variables from the old model. See issue: https://github.com/pymc-devs/pymc/issues/6883",
-            UserWarning,
-        )
-
     free_rvs = set(model.free_RVs)
     observed_rvs = set(model.observed_RVs)
     potentials = set(model.potentials)
@@ -203,7 +202,7 @@ def fgraph_from_model(
     registered = set(named_vars)
     model_vars.extend(value for value in model.rvs_to_values.values() if value not in registered)
 
-    memo = {}
+    memo: dict[Variable, Variable] = {}
 
     # Replace the following shared variables in the model:
     # 1. RNGs
@@ -217,7 +216,7 @@ def fgraph_from_model(
         # We can replace input variables by placing them in the memo
         memo[var] = new_var
 
-    fgraph = FunctionGraph(
+    fgraph = _ModelGraph(
         outputs=model_vars,
         clone=True,
         memo=memo,
@@ -226,12 +225,16 @@ def fgraph_from_model(
     )
     # Copy model meta-info to fgraph
     fgraph._coords = model._coords.copy()
+    fgraph._gp_origins = {}
     fgraph._dim_lengths = {k: memo.get(v, v) for k, v in model._dim_lengths.items()}
 
     # Choose the wrapper from the original variable's role, before updating the memo.
     replacements = []
     for original, var in zip(named_vars, fgraph.outputs):
         name = original.name
+        # Interventions can replace the entire variable, including its tags.
+        if hasattr(original.tag, "gp_origin"):
+            fgraph._gp_origins[name] = original.tag.gp_origin
         dims = model.named_vars_to_dims.get(name, ())
         if original in free_rvs:
             value = memo[model.rvs_to_values[original]]
@@ -282,6 +285,7 @@ def model_from_fgraph(fgraph: FunctionGraph, mutate_fgraph: bool = False) -> Mod
     model = Model(model=None)  # Do not inherit from any model in the context manager
 
     _coords = getattr(fgraph, "_coords", {})
+    gp_origins = getattr(fgraph, "_gp_origins", {})
     _dim_lengths = getattr(fgraph, "_dim_lengths", {})
 
     if not mutate_fgraph:
@@ -341,6 +345,8 @@ def model_from_fgraph(fgraph: FunctionGraph, mutate_fgraph: bool = False) -> Mod
 
         var.name = op.name
         dims = tuple(op.dims) if op.dims else None
+        if op.name in gp_origins:
+            var.tag.gp_origin = gp_origins[op.name]
         model.add_named_variable(var, dims=dims)
 
     return model

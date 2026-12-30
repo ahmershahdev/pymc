@@ -15,14 +15,117 @@
 from functools import reduce
 from operator import add
 
+import cloudpickle
 import numpy as np
 import numpy.testing as npt
 import pytensor.tensor as pt
 import pytest
 
+from pytensor.graph import ancestors
+
 import pymc as pm
 
 from pymc.math import cartesian
+from pymc.model.fgraph import clone_model
+
+
+class TestGPModelTransforms:
+    @pytest.mark.parametrize("reparameterize", [True, False])
+    def test_prior_in_cloned_model(self, reparameterize):
+        X = np.arange(3.0)[:, None]
+        with pm.Model() as model:
+            ell = pm.Gamma("ell", alpha=2, beta=1)
+            bias = pm.Normal("bias")
+            gp = pm.gp.Latent(
+                mean_func=pm.gp.mean.Constant(bias),
+                cov_func=2 * pm.gp.cov.ExpQuad(1, ls=ell + 1),
+            )
+            gp.prior("f", X)
+
+        with clone_model(model) as clone:
+            f_new = gp.prior("f_new", X, reparameterize=reparameterize)
+
+        inputs = set(ancestors([f_new]))
+        assert {clone["ell"], clone["bias"]} <= inputs
+        assert inputs.isdisjoint(model.named_vars.values())
+        assert np.isfinite(clone.compile_logp()(clone.initial_point()))
+
+    def test_first_prior_after_do(self):
+        with pm.Model() as model:
+            ell = pm.HalfNormal("ell")
+            gp = pm.gp.Latent(cov_func=pm.gp.cov.ExpQuad(1, ls=ell))
+
+        with pm.do(model, {ell: 2.0}) as intervention:
+            f = gp.prior("f", np.arange(4.0)[:, None])
+
+        inputs = set(ancestors([f]))
+        assert intervention["ell"] in inputs
+        assert ell not in inputs
+
+    def test_unrelated_expression_with_same_name(self):
+        X = np.arange(3.0)[:, None]
+        with pm.Model() as model:
+            pm.HalfNormal("ell")
+
+        with clone_model(model) as clone:
+            ls = pt.scalar() + 1
+            ls.name = "ell"
+            gp = pm.gp.Latent(cov_func=pm.gp.cov.ExpQuad(1, ls=ls))
+            f = gp.prior("f", X)
+        inputs = set(ancestors([f]))
+        assert ls in inputs
+        assert clone["ell"] not in inputs
+
+    def test_latent_conditional_after_observe(self):
+        X = np.arange(3.0)[:, None]
+        with pm.Model() as model:
+            ell = pm.HalfNormal("ell")
+            gp = pm.gp.Latent(cov_func=pm.gp.cov.ExpQuad(1, ls=ell))
+            f = gp.prior("f", X, reparameterize=False)
+
+        with pm.observe(model, {f: np.arange(3.0)}) as observed:
+            pred = gp.conditional("pred", X + 0.2)
+
+        inputs = set(ancestors([pred]))
+        assert {observed["ell"], observed["f"]} <= inputs
+        assert inputs.isdisjoint(model.named_vars.values())
+        assert np.isfinite(observed.compile_logp()(observed.initial_point()))
+        assert gp.f is f
+
+    def test_hsgp_conditional_after_serialization(self):
+        X = np.arange(3.0)[:, None]
+        with pm.Model() as model:
+            ell = pm.HalfNormal("ell")
+            gp = pm.gp.HSGP(m=[5], c=2.0, cov_func=pm.gp.cov.ExpQuad(1, ls=ell))
+            gp.prior("f", X)
+        clone, gp = cloudpickle.loads(cloudpickle.dumps((clone_model(model), gp)))
+        with clone:
+            pred = gp.conditional("pred", X)
+        inputs = set(ancestors([pred]))
+        assert {clone["ell"], clone["f_hsgp_coeffs"]} <= inputs
+        f, f_new = pm.draw([clone["f"], pred], random_seed=42)
+        npt.assert_allclose(f, f_new)
+
+    def test_marginal_conditional_after_do(self):
+        X = np.arange(3.0)[:, None]
+        y = np.array([0.5, 1.0, 0.5])
+        with pm.Model() as model:
+            ell = pm.HalfNormal("ell")
+            sigma = pm.HalfNormal("sigma")
+            gp = pm.gp.Marginal(cov_func=pm.gp.cov.ExpQuad(1, ls=ell))
+            gp.marginal_likelihood("y", X, y, sigma=sigma)
+
+        with pm.do(model, {ell: 1.5}) as intervention:
+            pred = gp.conditional("pred", X + 0.2)
+
+        inputs = set(ancestors([pred]))
+        assert intervention["sigma"] in inputs
+        assert inputs.isdisjoint(model.named_vars.values())
+        assert np.isfinite(intervention.compile_logp()(intervention.initial_point()))
+        actual = gp.predict(X + 0.2, point={"sigma": 0.1}, model=intervention)
+        expected = gp.predict(X + 0.2, point={"sigma": 0.1, "ell": 1.5}, model=model)
+        for value, reference in zip(actual, expected):
+            npt.assert_allclose(value, reference)
 
 
 class TestMarginalVsMarginalApprox:
