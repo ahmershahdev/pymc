@@ -31,7 +31,7 @@ from pymc.backends.arviz import (
     find_observations,
     make_attrs,
 )
-from pymc.backends.base import BaseTrace
+from pymc.backends.base import BaseTrace, _warning_stat_columns
 from pymc.blocking import StatDtype, StatShape
 from pymc.model.core import BaseModel, modelcontext
 from pymc.stats.convergence import SamplerWarning, WarningType
@@ -203,22 +203,8 @@ class ZarrChain(_ZarrChainBase, BaseTrace):
             for var_name, var_value in buffer.items():
                 columns = self.warning_columns.get(var_name)
                 if columns is not None:
-                    for column, attr in zip(columns, ("kind", "message", "level", "step")):
-                        if attr == "kind":
-                            values = np.array(
-                                [0 if v is None else v.kind.value for v in var_value],
-                                dtype="int64",
-                            )
-                        elif attr == "step":
-                            values = np.array(
-                                [-1 if v is None or v.step is None else v.step for v in var_value],
-                                dtype="int64",
-                            )
-                        else:
-                            values = np.array(
-                                ["" if v is None else getattr(v, attr) for v in var_value],
-                                dtype=object,
-                            )
+                    fields = _warning_stat_columns(var_value)
+                    for column, values in zip(columns, fields.values(), strict=True):
                         group[column].set_orthogonal_selection((chain, draw_slice), values)
                     continue
                 group[var_name].set_orthogonal_selection((chain, draw_slice), np.stack(var_value))

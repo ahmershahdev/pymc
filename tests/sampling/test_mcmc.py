@@ -538,6 +538,77 @@ class TestSampleReturn:
         nwarns = sum("Asteroid" in rec.message for rec in caplog.records)
         assert nwarns == (2 + 3) * cores
 
+    @pytest.mark.parametrize("engine", ["netcdf4", "zarr"])
+    def test_serializable_warning_stats(self, tmp_path, engine):
+        pytest.importorskip("netCDF4" if engine == "netcdf4" else "zarr")
+        import xarray as xr
+
+        with pm.Model():
+            x = pm.Normal("x")
+            y = pm.Normal("y")
+            z = pm.Normal("z")
+            idata = pm.sample(
+                draws=3,
+                tune=2,
+                chains=2,
+                cores=1,
+                step=[pm.Metropolis([x]), ApocalypticMetropolis([y]), ApocalypticMetropolis([z])],
+                keep_warning_stat="structured",
+                discard_tuned_samples=False,
+                compute_convergence_checks=False,
+                progressbar=False,
+            )
+
+        path = tmp_path / "trace"
+        if engine == "netcdf4":
+            idata.to_netcdf(path, engine=engine)
+        else:
+            idata.to_zarr(path)
+
+        with xr.open_datatree(path, engine=engine) as restored:
+            for group, draws in [("warmup_sample_stats", 2), ("sample_stats", 3)]:
+                stats = restored[group]
+                assert "warning" not in stats
+                assert "warning_dim_0" not in stats.dims
+                assert "sampler_0__warning_type" not in stats
+                for idx in (1, 2):
+                    prefix = f"sampler_{idx}__warning"
+                    assert stats[f"{prefix}_type"].shape == (2, draws)
+                    assert (stats[f"{prefix}_type"] == WarningType.BAD_ENERGY.value).all()
+                    assert (stats[f"{prefix}_level"] == "warn").all()
+                    assert (stats[f"{prefix}_message"] == "Asteroid incoming!").all()
+                    assert (stats[f"{prefix}_step"] == -1).all()
+
+    def test_structured_warnings_with_missing_draws(self):
+        class SparseWarnings(ApocalypticMetropolis):
+            def astep(self, q0):
+                draw, stats = super().astep(q0)
+                if self.tune:
+                    stats[0]["warning"] = None
+                else:
+                    stats[0]["warning"].step = 0
+                return draw, stats
+
+        with pm.Model():
+            pm.Normal("x")
+            idata = pm.sample(
+                draws=2,
+                tune=1,
+                chains=1,
+                cores=1,
+                step=SparseWarnings(),
+                keep_warning_stat="structured",
+                discard_tuned_samples=False,
+                compute_convergence_checks=False,
+                progressbar=False,
+            )
+
+        warmup = idata.warmup_sample_stats
+        assert warmup.sampler_0__warning_type.item() == 0
+        assert warmup.sampler_0__warning_message.item() == ""
+        assert warmup.sampler_0__warning_step.item() == -1
+        assert (idata.sample_stats.sampler_0__warning_step == 0).all()
+
     @pytest.mark.parametrize("keep_warning_stat", [None, True])
     def test_keep_warning_stat_setting(self, keep_warning_stat):
         """The ``keep_warning_stat`` stat (aka "Adrian's kwarg) enables users

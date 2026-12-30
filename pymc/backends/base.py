@@ -320,6 +320,17 @@ class BaseTrace(IBaseTrace):
         return names
 
 
+def _warning_stat_columns(values) -> dict[str, np.ndarray]:
+    return {
+        "type": np.array([0 if w is None else w.kind.value for w in values], dtype="int64"),
+        "message": np.array(["" if w is None else w.message for w in values]),
+        "level": np.array(["" if w is None else w.level for w in values]),
+        "step": np.array(
+            [-1 if w is None or w.step is None else w.step for w in values], dtype="int64"
+        ),
+    }
+
+
 class MultiTrace:
     """Main interface for accessing values from MCMC results.
 

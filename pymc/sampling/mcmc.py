@@ -56,7 +56,7 @@ from pymc.backends import (
     init_traces,
 )
 from pymc.backends.arviz import patch_nutpie_idata
-from pymc.backends.base import IBaseTrace, MultiTrace, _choose_chains
+from pymc.backends.base import IBaseTrace, MultiTrace, _choose_chains, _warning_stat_columns
 from pymc.blocking import DictToArrayBijection
 from pymc.exceptions import SamplingError
 from pymc.initial_point import PointType, StartDict, make_initial_point_fns_per_chain
@@ -77,7 +77,7 @@ from pymc.stats.convergence import (
 )
 from pymc.step_methods import NUTS, STEP_METHODS, CompoundStep
 from pymc.step_methods.arraystep import BlockedStep, PopulationArrayStepShared
-from pymc.step_methods.compound import flatten_steps
+from pymc.step_methods.compound import flat_statname, flatten_steps
 from pymc.step_methods.hmc import quadpotential
 from pymc.tuning.starting import _find_MAP_point
 from pymc.util import (
@@ -597,7 +597,7 @@ def sample(
     trace: TraceOrBackend | None = None,
     discard_tuned_samples: bool = True,
     compute_convergence_checks: bool = True,
-    keep_warning_stat: bool = False,
+    keep_warning_stat: bool | Literal["structured"] = False,
     return_inferencedata: Literal[True] = True,
     idata_kwargs: dict[str, Any] | None = None,
     nuts_sampler_kwargs: dict[str, Any] | None = None,
@@ -630,7 +630,7 @@ def sample(
     trace: TraceOrBackend | None = None,
     discard_tuned_samples: bool = True,
     compute_convergence_checks: bool = True,
-    keep_warning_stat: bool = False,
+    keep_warning_stat: bool | Literal["structured"] = False,
     return_inferencedata: Literal[False],
     idata_kwargs: dict[str, Any] | None = None,
     nuts_sampler_kwargs: dict[str, Any] | None = None,
@@ -663,7 +663,7 @@ def sample(
     trace: TraceOrBackend | None = None,
     discard_tuned_samples: bool = True,
     compute_convergence_checks: bool = True,
-    keep_warning_stat: bool = False,
+    keep_warning_stat: bool | Literal["structured"] = False,
     return_inferencedata: bool = True,
     idata_kwargs: dict[str, Any] | None = None,
     nuts_sampler_kwargs: dict[str, Any] | None = None,
@@ -768,13 +768,13 @@ def sample(
         Whether to discard posterior samples of the tune interval.
     compute_convergence_checks : bool, default=True
         Whether to compute sampler statistics like Gelman-Rubin and ``effective_n``.
-    keep_warning_stat : bool
-        If ``True`` the "warning" stat emitted by, for example, HMC samplers will be kept
-        in the returned ``idata.sample_stats`` group.
-        This leads to the ``idata`` not supporting ``.to_netcdf()`` or ``.to_zarr()`` and
-        should only be set to ``True`` if you intend to use the "warning" objects right away.
-        Defaults to ``False`` such that the ``"warning"`` stat is dropped automatically,
-        making the ``InferenceData`` compatible with saving.
+    keep_warning_stat : bool or "structured"
+        By default, drop sampler warnings. Use True to keep the original Python
+        objects for inspection in memory. Use "structured" to store the warning
+        type, message, level and step per sampler, chain and draw in serializable
+        columns, as in the Zarr backend. For example, ``sampler_0__warning_type``
+        contains a WarningType code or 0 for no warning. A step of -1 denotes
+        an unspecified step. Extra Python payloads and divergence points are omitted.
     return_inferencedata : bool
         Whether to return the trace as an :class:`arviz:arviz.InferenceData` (True) object or a
         `MultiTrace` (False). Defaults to `True`.
@@ -872,6 +872,9 @@ def sample(
             mean     sd  hdi_3%  hdi_97%
         p  0.609  0.047   0.528    0.699
     """
+    if isinstance(keep_warning_stat, str) and keep_warning_stat != "structured":
+        raise ValueError('keep_warning_stat must be a boolean or "structured"')
+
     if return_inferencedata is False:
         warnings.warn(
             "`return_inferencedata=False` is deprecated and will be removed in a future "
@@ -1258,6 +1261,23 @@ def setup_cores_blas_cores(
     return joined_blas_limiter, cores, num_blas_cores_per_worker
 
 
+def _serialize_warning_stats(idata: DataTree, sampler_vars: Sequence[Mapping[str, Any]]) -> None:
+    for group in ("sample_stats", "warmup_sample_stats"):
+        if group not in idata or "warning" not in idata[group]:
+            continue
+        ds = idata[group].to_dataset()
+        values = ds["warning"].values
+        shape = values.shape[:2]
+        ds = ds.drop_vars(["warning", "warning_dim_0"], errors="ignore")
+        indices = [i for i, stats in enumerate(sampler_vars) if "warning" in stats]
+        draws_by_sampler = values.reshape(*shape, len(indices)).transpose(2, 0, 1)
+        for i, draws in zip(indices, draws_by_sampler, strict=True):
+            name = flat_statname(i, "warning")
+            for field, column in _warning_stat_columns(draws.ravel()).items():
+                ds[f"{name}_{field}"] = (("chain", "draw"), column.reshape(shape))
+        idata[group].dataset = ds
+
+
 def _sample_return(
     *,
     run: RunType | None,
@@ -1267,7 +1287,7 @@ def _sample_return(
     discard_tuned_samples: bool,
     compute_convergence_checks: bool,
     return_inferencedata: bool,
-    keep_warning_stat: bool,
+    keep_warning_stat: bool | Literal["structured"],
     idata_kwargs: dict[str, Any],
     model: Model,
     quiet: bool = False,
@@ -1380,6 +1400,8 @@ def _sample_return(
             # objects that can not be stored with `.to_netcdf()`.
             if not keep_warning_stat:
                 return drop_warning_stat(idata)
+            if keep_warning_stat == "structured":
+                _serialize_warning_stats(idata, traces[0].sampler_vars)
             return idata
     return mtrace
 
