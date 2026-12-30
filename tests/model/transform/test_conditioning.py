@@ -23,6 +23,7 @@ import pymc as pm
 
 from pymc import sample_posterior_predictive, set_data
 from pymc.distributions.transforms import logodds
+from pymc.exceptions import ImputationWarning
 from pymc.model.transform.conditioning import (
     change_value_transforms,
     do,
@@ -65,6 +66,81 @@ def test_observe():
         m_old.compile_logp()({"x": 0.9, "y": 0.5, "z": 1.4}),
         m_new.compile_logp()({"x": 0.9}),
     )
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_observe_missing(masked):
+    data = np.array([0.5, np.nan, 1.5], dtype=config.floatX)
+    if masked:
+        data = np.ma.masked_invalid(data)
+    coords = {"idx": range(3)}
+    with pm.Model(coords=coords) as original:
+        sigma = pm.HalfNormal("sigma")
+        x = pm.HalfNormal("x", sigma, dims="idx")
+        pm.Normal("y", x, observed=np.ones(3))
+
+    with pytest.warns(ImputationWarning):
+        result = observe(original, {x: data})
+    with pm.Model(coords=coords) as reference:
+        sigma = pm.HalfNormal("sigma")
+        with pytest.warns(ImputationWarning):
+            x_ref = pm.HalfNormal("x", sigma, dims="idx", observed=data)
+        pm.Normal("y", x_ref, observed=np.ones(3))
+
+    assert x in original.free_RVs
+    assert result["x"] in result.deterministics
+    assert result.named_vars_to_dims["x"] == ("idx",)
+    assert result["x_observed"] in result.observed_RVs
+    assert result["x_unobserved"] in result.free_RVs
+    point = {"sigma_log__": 0.3, "x_unobserved_log__": np.array([0.2])}
+    np.testing.assert_allclose(result.compile_logp()(point), reference.compile_logp()(point))
+    [joined] = result.replace_rvs_by_values([result["x"]])
+    np.testing.assert_allclose(
+        result.compile_fn(joined)({"x_unobserved_log__": point["x_unobserved_log__"]}),
+        [0.5, np.exp(0.2), 1.5],
+    )
+
+
+def test_observe_missing_integer():
+    with pm.Model() as original:
+        x = pm.Poisson("x", mu=2, shape=3)
+
+    with pytest.warns(ImputationWarning):
+        result = observe(original, {x: [1, np.nan, 3]})
+    assert result["x_unobserved"].dtype == x.dtype
+    np.testing.assert_array_equal(result.rvs_to_values[result["x_observed"]].eval(), [1, 3])
+    assert np.isfinite(result.compile_logp()(result.initial_point()))
+    assert original["x"] is x
+    assert not original.observed_RVs
+
+
+def test_observe_missing_dirichlet():
+    with pm.Model() as model:
+        x = pm.Dirichlet("x", a=np.ones(3), shape=(2, 3))
+
+    data = np.array([[np.nan, 0.3, 0.2], [0.2, 0.3, 0.5]])
+    with pytest.raises(ValueError, match="transformed.*x"):
+        observe(model, {x: data})
+
+    data[0] = np.nan
+    with pytest.warns(ImputationWarning):
+        result = observe(model, {x: data})
+    point = result.initial_point()
+    assert point["x_unobserved_simplex__"].shape == (1, 2)
+    assert np.isfinite(result.compile_logp()(point))
+
+
+def test_observe_all_missing():
+    with pm.Model() as model:
+        pm.Normal("x", shape=2)
+        pm.Deterministic("y", model["x"] + 1)
+
+    with pytest.warns(ImputationWarning):
+        result = observe(model, {"x": [np.nan, np.nan]})
+    assert result.initial_point()["x_unobserved"].shape == (2,)
+    assert np.isfinite(result.compile_logp()(result.initial_point()))
+    with pytest.raises(ValueError, match="deterministic"):
+        observe(model, {"y": [1.0, np.nan]})
 
 
 def test_observe_minibatch():

@@ -16,11 +16,13 @@ import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any, Union
 
+import numpy as np
 import pytensor
 
 from pytensor.graph import Constant, ancestors
 from pytensor.tensor import TensorVariable
 
+from pymc.exceptions import ImputationWarning
 from pymc.logprob.transforms import Transform
 from pymc.model.core import BaseModel, Model
 from pymc.model.fgraph import (
@@ -39,7 +41,12 @@ from pymc.model.transform.basic import (
     parse_vars,
     prune_vars_detached_from_observed,
 )
-from pymc.pytensorf import replace_vars_in_graphs, rvs_in_graph, toposort_replace
+from pymc.pytensorf import (
+    convert_observed_data,
+    replace_vars_in_graphs,
+    rvs_in_graph,
+    toposort_replace,
+)
 from pymc.util import get_transformed_name, get_untransformed_name
 
 
@@ -54,7 +61,9 @@ def observe(
     vars_to_observations: Dict of variable or name to TensorLike
         Dictionary that maps model variables (or names) to observed values.
         Observed values must have a shape and data type that is compatible
-        with the original model variable.
+        with the original model variable. Missing entries in arrays (NaNs or
+        masked values) are imputed as when passing ``observed`` to a distribution.
+        For transformed multivariate variables, mask whole events only.
 
     Returns
     -------
@@ -114,12 +123,52 @@ def observe(
 
         var = model_var.owner.inputs[0]
         op = model_var.owner.op
-        model_obs_rv = model_observed_rv(var, var.type.filter_variable(obs), op.name, *op.dims)
-        replacements[model_var] = model_obs_rv
+        data = convert_observed_data(np.asarray(obs) if isinstance(obs, list | tuple) else obs)
+        if isinstance(data, np.ma.MaskedArray):
+            if isinstance(op, ModelDeterministic):
+                raise ValueError("Cannot impute missing values in a deterministic variable")
+            replacements[model_var] = _observe_missing(var, data, op)
+        else:
+            replacements[model_var] = model_observed_rv(
+                var, var.type.filter_variable(obs), op.name, *op.dims
+            )
 
     toposort_replace(fgraph, tuple(replacements.items()))
 
     return model_from_fgraph(fgraph, mutate_fgraph=True)
+
+
+def _observe_missing(var, data, op):
+    from pymc.distributions.distribution import PartialObservedRV, create_partial_observed_rv
+
+    values = var.type.filter_variable(data.filled(0).astype(var.dtype, copy=False))
+    (observed, mask), (missing, _), joined = create_partial_observed_rv(var, data.mask)
+    transform = op.transform
+    missing_op = missing.owner.op
+    if transform is not None and isinstance(missing_op, PartialObservedRV) and missing_op.ndim_supp:
+        raise ValueError(f"Cannot impute part of a transformed multivariate event in {op.name!r}")
+    warnings.warn(
+        f"Data in {op.name} contains missing values and will be automatically imputed "
+        "from the sampling distribution.",
+        ImputationWarning,
+    )
+    name = f"{op.name}_unobserved"
+    if transform is None:
+        value = missing.type(name)
+    else:
+        value = transform.forward(missing, *missing.owner.inputs).type(
+            get_transformed_name(name, transform)
+        )
+    [joined] = replace_vars_in_graphs(
+        [joined],
+        {
+            observed: model_observed_rv(
+                observed, pytensor.tensor.as_tensor(values.data[mask]), f"{op.name}_observed"
+            ),
+            missing: model_free_rv(missing, value, transform, name),
+        },
+    )
+    return model_deterministic(joined, op.name, *op.dims)
 
 
 def do(
