@@ -310,19 +310,14 @@ class Gamma(PositiveDimDistribution):
 
     @classmethod
     def dist(cls, alpha=None, beta=None, *, mu=None, sigma=None, **kwargs):
-        if (alpha is not None) and (beta is not None):
-            pass
-        elif (mu is not None) and (sigma is not None):
+        if alpha is None and beta is None and mu is not None and sigma is not None:
             mu = as_xtensor(mu)
             sigma = as_xtensor(sigma)
             # Use sign of sigma to not let negative sigma fly by
             alpha = (mu**2 / sigma**2) * ptx.math.sign(sigma)
             beta = mu / sigma**2
         else:
-            raise ValueError(
-                "Incompatible parameterization. Either use alpha and beta, or mu and sigma."
-            )
-        alpha, beta = RegularGamma.get_alpha_beta(alpha=alpha, beta=beta, mu=mu, sigma=sigma)
+            alpha, beta = RegularGamma.get_alpha_beta(alpha=alpha, beta=beta, mu=mu, sigma=sigma)
         return super().dist([alpha, ptx.math.reciprocal(beta)], **kwargs)
 
 
@@ -341,6 +336,8 @@ class InverseGamma(PositiveDimDistribution):
 
     @classmethod
     def dist(cls, alpha=None, beta=None, *, mu=None, sigma=None, **kwargs):
+        if (alpha is not None or beta is not None) and (mu is not None or sigma is not None):
+            raise ValueError("Incompatible parameterization. Cannot mix shape and mean parameters.")
         if alpha is not None:
             if beta is None:
                 beta = 1.0

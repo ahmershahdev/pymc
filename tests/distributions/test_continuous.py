@@ -2667,3 +2667,31 @@ class TestInterpolated(BaseTestDistributionRandom):
 def test_does_not_upcast_to_float64(build_output):
     with pytensor.config.change_flags(floatX="float32", warn_float64="raise"):
         assert build_output(pt.scalar("value")).dtype == "float32"
+
+
+@pytest.mark.parametrize("name", ["Beta", "Gamma", "InverseGamma"])
+@pytest.mark.parametrize("extra", [{"mu": 0.2}, {"sigma": 0.5}])
+def test_mixed_shape_and_mean_parameters(name, extra):
+    import pymc.dims as pmd
+
+    for module in (pm, pmd):
+        with pytest.raises(ValueError, match="Incompatible parameterization"):
+            getattr(module, name).dist(alpha=2.0, beta=3.0, **extra)
+
+
+def test_inverse_gamma_default_beta_with_conflicting_mu():
+    with pytest.raises(ValueError, match="Incompatible parameterization"):
+        pm.InverseGamma.dist(alpha=2.0, mu=0.2)
+    with pytest.raises(ValueError, match="Incompatible parameterization"):
+        pm.Beta.dist(alpha=2.0, beta=3.0, nu=8.0)
+
+
+def test_valid_shape_and_mean_parameters():
+    import pymc.dims as pmd
+
+    for module in (pm, pmd):
+        for dist in (module.Beta, module.Gamma, module.InverseGamma):
+            dist.dist(alpha=3.0, beta=2.0)
+            dist.dist(mu=0.4, sigma=0.1)
+        module.Beta.dist(mu=0.5, nu=4.0)
+        module.InverseGamma.dist(alpha=3.0)
