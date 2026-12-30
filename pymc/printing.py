@@ -51,6 +51,7 @@ def str_for_dist(
     formatting: str = "plain",
     include_params: bool = True,
     named_vars: set[Variable] | None = None,
+    truncate_params: int | None = None,
 ) -> str:
     """Make a human-readable string representation of a Distribution in a model.
 
@@ -103,6 +104,15 @@ def str_for_dist(
     else:  # plain
         if include_params:
             params = ", ".join(dist_args_str)
+            if truncate_params is not None and len(params) > truncate_params:
+                kept = []
+                remaining = truncate_params - len("...")
+                for arg in dist_args_str:
+                    remaining -= len(arg) + 2
+                    if remaining < 0:
+                        break
+                    kept.append(arg)
+                params = ", ".join([*kept, "..."])
             if print_name:
                 return rf"{print_name} ~ {dist_name}({params})"
             else:
@@ -391,6 +401,7 @@ def _variable_expression(
     model: Model,
     var: Variable,
     truncate_deterministic: int | None,
+    truncate_rv: int | None,
     named_vars: set[Variable],
 ) -> str:
     """Get the expression of a variable in a human-readable format."""
@@ -413,7 +424,9 @@ def _variable_expression(
             var, dist_name="Potential", named_vars=named_vars
         ).split(" ~ ")[1]
     else:
-        var_expr = str_for_dist(var, named_vars=named_vars).split(" ~ ")[1]
+        var_expr = str_for_dist(var, named_vars=named_vars, truncate_params=truncate_rv).split(
+            " ~ "
+        )[1]
     return var_expr
 
 
@@ -447,6 +460,7 @@ def model_table(
     *,
     split_groups: bool = True,
     truncate_deterministic: int | None = None,
+    truncate_rv: int | None = None,
     parameter_count: bool = True,
 ) -> Table:
     """Create a rich table with a summary of the model's variables and their expressions.
@@ -460,6 +474,9 @@ def model_table(
         will be separated by a section.
     truncate_deterministic : int | None
         If not None, truncate the expression of deterministic variables that go beyond this length.
+    truncate_rv : int | None
+        Limit distribution argument lists to this many characters, keeping whole arguments.
+        When no argument fits, show only an ellipsis.
     parameter_count : bool
         If True, add a row with the total number of parameters in the model.
 
@@ -556,7 +573,9 @@ def model_table(
         for var in group:
             var_name = var.name
             sep = f"[b]{' ~' if (var in model.basic_RVs) else ' ='}[/b]"
-            var_expr = _variable_expression(model, var, truncate_deterministic, named_vars)
+            var_expr = _variable_expression(
+                model, var, truncate_deterministic, truncate_rv, named_vars
+            )
             dims_expr = _dims_expression(model, var)
             table.add_row(var_name + sep, var_expr, dims_expr)
 

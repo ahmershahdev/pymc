@@ -568,3 +568,16 @@ def test_model_table():
  beta_subject_penalty =  Potential(f(beta_subject))      subject[20]
 """
     assert [s.strip() for s in table_txt.splitlines()] == [s.strip() for s in expected.splitlines()]
+
+
+def test_model_table_truncate_rv():
+    with pm.Model() as model:
+        mu = pm.Normal("mu")
+        sigma = pm.HalfNormal("sigma")
+        pm.Normal("y", mu, sigma)
+
+    assert "Normal(mu, sigma)" in table_to_text(model.table())
+    assert "Normal(mu, sigma)" in table_to_text(model_table(model, truncate_rv=9))
+    assert "Normal(mu, ...)" in table_to_text(model.table(truncate_rv=7))
+    rows = table_to_text(model.table(truncate_rv=3)).splitlines()
+    assert any(row.strip().startswith("y ") and "Normal(...)" in row for row in rows)
