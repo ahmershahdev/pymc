@@ -47,6 +47,59 @@ from pymc.logprob import conditional_logp, logp
 from pymc.testing import assert_no_rvs
 
 
+class TestOrderStatistic:
+    @pytest.mark.parametrize("index", [0, 1, 3, -2, -1])
+    def test_uniform(self, index):
+        x = pt.random.uniform(size=5)
+        value = pt.scalar()
+        logp_expr = logp(pt.sort(x)[index], value)
+        assert_no_rvs(logp_expr)
+        assert logp_expr.ndim == 0
+        rank = index % 5 + 1
+        fn = pytensor.function([value], logp_expr)
+        for v in (0.0, 0.25, 0.9, 1.0):
+            np.testing.assert_allclose(fn(v), sp.beta.logpdf(v, rank, 6 - rank), atol=1e-5)
+
+    def test_joint_ranks_unsupported(self):
+        x = pt.sort(pt.random.normal(size=4))
+        with pytest.raises(RuntimeError, match="logprob terms"):
+            conditional_logp({x[0]: pt.scalar(), x[1]: pt.scalar()})
+
+    def test_vector_values(self):
+        x = pt.random.normal(size=5)
+        value = pt.vector()
+        fn = pytensor.function([value], logp(pt.sort(x)[2], value))
+        points = np.array([-1.0, 0.0, 1.0])
+        ref = sp.norm.logpdf(points) + sp.beta.logpdf(sp.norm.cdf(points), 3, 3)
+        np.testing.assert_allclose(fn(points), ref, atol=1e-5)
+
+    def test_normal(self):
+        n = pt.iscalar()
+        mu = pt.scalar()
+        x = pt.random.normal(mu, 1, size=n)
+        value = pt.scalar()
+        logp_expr = logp(pt.sort(x)[-2], value)
+        assert_no_rvs(logp_expr)
+        fn = pytensor.function([n, mu, value], logp_expr)
+        for size in (2, 5, 12):
+            ref = sp.norm.logpdf(0.7) + sp.beta.logpdf(sp.norm.cdf(0.7), size - 1, 2)
+            np.testing.assert_allclose(fn(size, 0.5, 1.2), ref, atol=1e-5)
+        with pytest.raises(IndexError):
+            fn(1, 0.5, 1.2)
+
+    @pytest.mark.parametrize(
+        "x",
+        [
+            pt.random.normal([0, 1, 2], 1),
+            pt.random.poisson(1, size=3),
+            pt.random.dirichlet([1, 1, 1]),
+        ],
+    )
+    def test_unsupported(self, x):
+        with pytest.raises(RuntimeError, match="Logprob method not implemented"):
+            logp(pt.sort(x)[1], pt.scalar(dtype=x.dtype))
+
+
 class TestMax:
     def test_argmax(self):
         """Test whether the logprob for ```pt.argmax``` is correctly rejected"""

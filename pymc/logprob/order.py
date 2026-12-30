@@ -39,24 +39,30 @@ import numpy as np
 import pytensor.tensor as pt
 
 from numpy.lib.array_utils import normalize_axis_tuple
-from pytensor.graph import ancestors
+from pytensor.graph import Constant, ancestors
 from pytensor.graph.basic import Apply
 from pytensor.graph.fg import FunctionGraph
 from pytensor.graph.rewriting.basic import node_rewriter
+from pytensor.raise_op import CheckAndRaise
 from pytensor.scalar import Add, Mul
 from pytensor.tensor import get_underlying_scalar_constant_value
 from pytensor.tensor.elemwise import Elemwise
 from pytensor.tensor.exceptions import NotScalarConstantError
 from pytensor.tensor.math import Argmax, Max, variadic_add, variadic_mul
 from pytensor.tensor.random.basic import ExponentialRV, GumbelRV
+from pytensor.tensor.random.op import RandomVariable
 from pytensor.tensor.rewriting.basic import broadcasted_by
+from pytensor.tensor.sort import SortOp
+from pytensor.tensor.subtensor import Subtensor
 from pytensor.tensor.type_other import NoneTypeT
 from pytensor.tensor.variable import TensorVariable
 
 from pymc.distributions.continuous import WeibullBetaRV
+from pymc.distributions.dist_math import betaln
 from pymc.logprob.abstract import (
     MeasurableElemwise,
     MeasurableOp,
+    _logccdf_helper,
     _logcdf_helper,
     _logprob,
     _logprob_helper,
@@ -65,6 +71,64 @@ from pymc.logprob.rewriting import measurable_ir_rewrites_db
 from pymc.logprob.utils import filter_measurable_variables
 from pymc.math import logdiffexp
 from pymc.pytensorf import constant_fold
+
+
+class MeasurableOrderStatistic(MeasurableOp, Subtensor):
+    """A single rank of a sorted vector of continuous i.i.d. draws."""
+
+
+@node_rewriter([Subtensor])
+def find_measurable_order_statistic(fgraph, node):
+    if isinstance(node.op, MeasurableOp) or node.out.ndim != 0 or len(node.inputs) != 2:
+        return None
+
+    sorted_rv, index = node.inputs
+    if not (sorted_rv.owner and isinstance(sorted_rv.owner.op, SortOp)):
+        return None
+    if not isinstance(index, Constant) or len(fgraph.clients[sorted_rv]) != 1:
+        return None
+
+    [rv] = sorted_rv.owner.inputs
+    if not (rv.owner and isinstance(rv.owner.op, RandomVariable)) or len(fgraph.clients[rv]) != 1:
+        return None
+    if rv.ndim != 1 or rv.owner.op.ndim_supp != 0 or not rv.dtype.startswith("float"):
+        return None
+    if not all(all(param.type.broadcastable) for param in rv.owner.op.dist_params(rv.owner)):
+        return None
+
+    return [MeasurableOrderStatistic(node.op.idx_list)(sorted_rv, index)]
+
+
+measurable_ir_rewrites_db.register(
+    "find_measurable_order_statistic",
+    find_measurable_order_statistic,
+    "basic",
+    "order",
+)
+
+
+@_logprob.register(MeasurableOrderStatistic)
+def order_statistic_logprob(op, values, sorted_rv, index, **kwargs):
+    """Log density of the observation and the counts on either side of its rank."""
+    [rv] = sorted_rv.owner.inputs
+    [value] = values
+    [n] = constant_fold([rv.shape[0]], raise_not_constant=False)
+    index = int(index.data)
+    n = CheckAndRaise(IndexError, "Order statistic index out of bounds")(
+        pt.as_tensor(n), pt.gt(n, index if index >= 0 else -index - 1)
+    )
+    below = index if index >= 0 else n + index
+    above = n - below - 1
+    obs = value[..., None]
+    logp = _logprob_helper(rv, obs)[..., 0]
+    logcdf = _logcdf_helper(rv, obs)[..., 0]
+    logccdf = _logccdf_helper(rv, obs)[..., 0]
+    return (
+        logp
+        - betaln(below + 1, above + 1)
+        + below * pt.switch(pt.eq(below, 0), 0, logcdf)
+        + above * pt.switch(pt.eq(above, 0), 0, logccdf)
+    )
 
 
 class MeasurableMax(MeasurableOp, Max):
