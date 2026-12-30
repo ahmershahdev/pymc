@@ -601,9 +601,10 @@ class HSGP(Base):
         self,
         name: str,
         X: TensorLike,
-        dims: str | None = None,
-        hsgp_coeffs_dims: str | None = None,
+        dims: str | tuple[str, str] | None = None,
+        hsgp_coeffs_dims: str | tuple[str, str] | None = None,
         *args,
+        n_outputs: int = 1,
         **kwargs,
     ):
         R"""
@@ -617,31 +618,38 @@ class HSGP(Base):
             Name of the random variable
         X: array-like
             Function input values.
-        dims: str, default None
-            Dimension name for the GP random variable.
-        hsgp_coeffs_dims: str, default None
-            Dimension name for the HSGP basis vectors.
+        dims: str or tuple of str, default None
+            Dimension names for the GP values, with the output dimension first for multiple outputs.
+        hsgp_coeffs_dims: str or tuple of str, default None
+            Dimension names for the coefficients, with the basis dimension last.
+        n_outputs: int, default 1
+            Number of independent functions sharing a mean and kernel. Multiple outputs
+            have shape ``(n_outputs, n_points)``. A single output is a vector.
 
         """
+        if not isinstance(n_outputs, numbers.Integral) or n_outputs < 1:
+            raise ValueError("n_outputs must be a positive integer.")
+
         phi, sqrt_psd = self.prior_linearized(X)
         self._sqrt_psd = sqrt_psd
+        size = self.n_basis_vectors if n_outputs == 1 else (n_outputs, self.n_basis_vectors)
 
         if self._parametrization == "noncentered":
             self._beta = pm.Normal(
                 f"{name}_hsgp_coeffs",
-                size=self.n_basis_vectors,
+                size=size,
                 dims=hsgp_coeffs_dims,
             )
-            f = self.mean_func(X) + phi @ (self._beta * self._sqrt_psd)
+            f = self.mean_func(X) + (self._beta * self._sqrt_psd) @ phi.T
 
         elif self._parametrization == "centered":
             self._beta = pm.Normal(
                 f"{name}_hsgp_coeffs",
                 sigma=sqrt_psd,
-                size=self.n_basis_vectors,
+                size=size,
                 dims=hsgp_coeffs_dims,
             )
-            f = self.mean_func(X) + phi @ self._beta
+            f = self.mean_func(X) + self._beta @ phi.T
 
         self.f = pm.Deterministic(name, f, dims=dims)
         return self.f
@@ -664,12 +672,12 @@ class HSGP(Base):
         phi = calc_eigenvectors(Xnew - X_center, self.L, eigvals, self._m, boundary=self._boundary)
 
         if self._parametrization == "noncentered":
-            return self.mean_func(Xnew) + phi @ (beta * sqrt_psd)
+            return self.mean_func(Xnew) + (beta * sqrt_psd) @ phi.T
 
         elif self._parametrization == "centered":
-            return self.mean_func(Xnew) + phi @ beta
+            return self.mean_func(Xnew) + beta @ phi.T
 
-    def conditional(self, name: str, Xnew: TensorLike, dims: str | None = None):  # type: ignore[override]
+    def conditional(self, name: str, Xnew: TensorLike, dims: str | tuple[str, str] | None = None):  # type: ignore[override]
         R"""
         Return the (approximate) conditional distribution evaluated over new input locations `Xnew`.
 
@@ -681,8 +689,8 @@ class HSGP(Base):
             Function input values. Inputs outside the box ``[center - L, center + L]`` fixed by
             ``prior`` are not checked: the basis reflects there and the result is not a GP
             prediction.
-        dims: None
-            Dimension name for the GP random variable.
+        dims: str or tuple of str, default None
+            Dimension names for the predictions, with the output dimension first for multiple outputs.
         """
         fnew = self._build_conditional(Xnew)
         return pm.Deterministic(name, fnew, dims=dims)

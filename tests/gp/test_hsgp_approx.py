@@ -273,6 +273,45 @@ class TestHSGP(_BaseFixtures):
         np.testing.assert_allclose(var[-1], var_right, atol=1e-6)
         np.testing.assert_allclose(var[5], 1.0, atol=1e-6)  # centre: unaffected
 
+    @pytest.mark.parametrize("parametrization", ["centered", "noncentered"])
+    def test_multiple_outputs(self, parametrization):
+        X = np.arange(5.0)[:, None]
+        Xnew = X[:3] + 0.25
+        params = {
+            "m": [7],
+            "c": 2.0,
+            "parametrization": parametrization,
+            "mean_func": pm.gp.mean.Linear([0.5]),
+            "cov_func": pm.gp.cov.ExpQuad(1, ls=1.0),
+        }
+        with pm.Model(coords={"output": range(2), "point": range(5), "basis": range(7)}) as model:
+            gp = pm.gp.HSGP(**params)
+            f = gp.prior(
+                "f", X, n_outputs=2, dims=("output", "point"), hsgp_coeffs_dims=("output", "basis")
+            )
+            pred = gp.conditional("pred", Xnew)
+            single = pm.gp.HSGP(**params)
+            g = single.prior("g", X)
+            gpred = single.conditional("gpred", Xnew)
+
+        coeffs = np.arange(14.0).reshape(2, 7)
+        actual, forecast = pytensor.function([model["f_hsgp_coeffs"]], [f, pred])(coeffs)
+        assert model.named_vars_to_dims["f"] == ("output", "point")
+        assert model.named_vars_to_dims["f_hsgp_coeffs"] == ("output", "basis")
+        assert actual.shape == (2, 5)
+        assert forecast.shape == (2, 3)
+        reference = pytensor.function([model["g_hsgp_coeffs"]], [g, gpred])
+        for index, row in enumerate(coeffs):
+            g_val, gpred_val = reference(row)
+            np.testing.assert_allclose(actual[index], g_val)
+            np.testing.assert_allclose(forecast[index], gpred_val)
+
+    @pytest.mark.parametrize("n_outputs", [0, -1, 1.5])
+    def test_invalid_n_outputs(self, n_outputs):
+        with pm.Model(), pytest.raises(ValueError, match="n_outputs"):
+            gp = pm.gp.HSGP(m=[4], c=2.0, cov_func=pm.gp.cov.ExpQuad(1, ls=1))
+            gp.prior("f", np.arange(5.0)[:, None], n_outputs=n_outputs)
+
     @pytest.mark.parametrize("boundary", BOUNDARIES)
     @pytest.mark.parametrize("parametrization", ["centered", "noncentered"])
     def test_conditional_equals_prior_at_training_inputs(self, X1, boundary, parametrization):
