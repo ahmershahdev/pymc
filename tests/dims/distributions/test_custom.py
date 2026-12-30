@@ -22,6 +22,7 @@ import pymc.distributions as regular_distributions
 
 from pymc import draw as pm_draw
 from pymc.dims import Censored, CustomDist, Normal
+from pymc.distributions.distribution import support_point
 from pymc.model.core import Model
 from tests.dims.utils import assert_equivalent_logp_graph, assert_equivalent_random_graph
 
@@ -107,6 +108,19 @@ def test_logp_only_initial_point():
         pm_draw(x)
 
 
+def test_default_support_point_transformed_dist():
+    def logitnormal_dist(mu, sigma, extra_dims):
+        return ptxm.sigmoid(normal_dist(mu, sigma, extra_dims))
+
+    mu = as_xtensor([0.0, np.log(3.0)], dims=("city",))
+    with Model(coords={"city": range(2), "obs": range(3)}) as model:
+        CustomDist("x", mu, 1, dist=logitnormal_dist, dims=("obs", "city"))
+
+    point = model.initial_point()
+    np.testing.assert_allclose(point["x"], np.tile([0.5, 0.75], (3, 1)))
+    assert np.isfinite(model.compile_logp()(point))
+
+
 def test_default_support_point_reduced_param_dim():
     def averaged_normal_dist(mu, extra_dims):
         return Normal.dist(mu.mean("city"), dim_lengths=extra_dims)
@@ -115,7 +129,7 @@ def test_default_support_point_reduced_param_dim():
     with Model(coords={"obs": range(2)}) as model:
         CustomDist("x", mu, dist=averaged_normal_dist, dims="obs")
 
-    np.testing.assert_array_equal(model.initial_point()["x"], np.zeros(2))
+    np.testing.assert_array_equal(model.initial_point()["x"], np.ones(2))
 
 
 def test_censored_compound_custom_dist():
@@ -157,7 +171,8 @@ def test_multiple_rngs():
         first = normal_dist(mu, sigma, extra_dims)
         return Normal.dist(first, sigma)
 
-    rv = CustomDist.dist(0, 1, dist=compound_dist, dim_lengths={"city": 3})
+    rv = CustomDist.dist(2, 1, dist=compound_dist, dim_lengths={"city": 3})
+    np.testing.assert_array_equal(support_point(rv).values.eval(), np.full(3, 2))
     draws = pm_draw(rv, draws=3, random_seed=1)
     np.testing.assert_array_equal(draws, pm_draw(rv, draws=3, random_seed=1))
     assert not np.array_equal(draws[0], draws[1])

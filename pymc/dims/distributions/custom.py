@@ -26,8 +26,10 @@ from pytensor.xtensor.type import XTensorVariable
 
 from pymc.dims.distributions.core import DimDistribution, DimSymbolicRandomVariable
 from pymc.distributions.custom import CustomDist as TensorCustomDist
-from pymc.distributions.custom import default_not_implemented
+from pymc.distributions.custom import SupportPointRewrite, default_not_implemented
 from pymc.distributions.distribution import _support_point
+from pymc.distributions.distribution import support_point as rv_support_point
+from pymc.initial_point import initial_point_basic_query, initial_point_rewrites_db
 from pymc.logprob.abstract import _logcdf, _logprob
 from pymc.model.core import new_or_existing_block_model_access
 from pymc.pytensorf import collect_default_updates
@@ -113,8 +115,8 @@ class CustomDist(DimDistribution):
     ``default_transform`` from :mod:`pymc.dims.distributions.transforms`.
     CustomDist does not infer a transform from ``dist``. Using the same
     ``logitnormal_dist`` function, whose support is (0, 1), specify a log-odds
-    transform. A prior draw provides an initial value inside the support,
-    since the default zero support point is outside it::
+    transform. The default support point applies the sigmoid to the support
+    point of the inner normal distribution::
 
         from pymc.dims.distributions.transforms import LogOddsTransform
 
@@ -128,7 +130,6 @@ class CustomDist(DimDistribution):
                 dist=logitnormal_dist,
                 dims="city",
                 default_transform=LogOddsTransform(),
-                initval="prior",
             )
     """
 
@@ -164,7 +165,9 @@ class CustomDist(DimDistribution):
             if logp is None:
                 # Match the lazy failure of pm.CustomDist when the logp is requested
                 logp = default_not_implemented(class_name, "logp")
-            dist = partial(_non_random_dist, dtype=dtype, class_name=class_name)
+            dist_fn = partial(_non_random_dist, dtype=dtype, class_name=class_name)
+        else:
+            dist_fn = dist
 
         # Build the inner graph on dummy inputs. Like the size argument of
         # pm.CustomDist, extra_dims (the dims requested via dims/observed that
@@ -173,7 +176,7 @@ class CustomDist(DimDistribution):
         dummy_params = [param.type() for param in xtensor_params]
         dummy_extra_lengths = [pt.scalar(f"{dim}_length", dtype="int64") for dim in extra_dim_names]
         with new_or_existing_block_model_access(error_msg_on_access=BLOCK_MODEL_ACCESS_ERROR_MSG):
-            rv = dist(*dummy_params, dict(zip(extra_dim_names, dummy_extra_lengths)))
+            rv = dist_fn(*dummy_params, dict(zip(extra_dim_names, dummy_extra_lengths)))
         if not isinstance(rv, XTensorVariable):
             raise TypeError(DIST_NOT_XTENSOR_ERROR_MSG)
         if missing_dims := (set(extra_dim_names) - set(rv.type.dims)):
@@ -210,6 +213,7 @@ class CustomDist(DimDistribution):
             return cls.xrv_op(
                 *params,
                 dist=dist,
+                dtype=dtype,
                 logp=logp,
                 logcdf=logcdf,
                 support_point=support_point,
@@ -246,6 +250,16 @@ class CustomDist(DimDistribution):
             params = inputs[: op.n_params]
             if support_point is not None:
                 return support_point(rv_out, *params)
+            if dist is not None:
+                fgraph = op.fgraph.unfreeze()
+                for node in fgraph.toposort():
+                    if isinstance(node.op, DimSymbolicRandomVariable):
+                        inner_rv = node.outputs[0]
+                        fgraph.replace(inner_rv, rv_support_point(inner_rv))
+                initial_point_rewrites_db.query(initial_point_basic_query).rewrite(fgraph)
+                SupportPointRewrite().rewrite(fgraph)
+                fgraph.replace_all(tuple(zip(fgraph.inputs, inputs)), import_missing=True)
+                return fgraph.outputs[0]
             # Initial points use FAST_COMPILE, where zeros_like(rv) may evaluate rv.
             zero = as_xtensor(pt.zeros((), dtype=rv_out.dtype))
             extra_lengths = dict(zip(op.extra_dims, inputs[op.n_params : -1]))
