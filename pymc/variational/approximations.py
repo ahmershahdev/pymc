@@ -12,16 +12,20 @@
 #   See the License for the specific language governing permissions and
 #   limitations under the License.
 
+import warnings
+
 import numpy as np
 import pytensor
 
 from pytensor import tensor as pt
+from pytensor.graph import ancestors
 from pytensor.graph.basic import Variable
 from pytensor.graph.replace import graph_replace
 from pytensor.tensor.variable import TensorVariable
-from xarray import DataTree
+from xarray import Dataset, DataTree
 
-from pymc.blocking import DictToArrayBijection
+from pymc.backends.arviz import dataset_to_point_list, to_inference_data
+from pymc.backends.base import MultiTrace
 from pymc.distributions.dist_math import rho2sigma
 from pymc.pytensorf import floatX
 from pymc.util import makeiter
@@ -194,7 +198,8 @@ class FullRankGroup(Group):
 class EmpiricalGroup(Group):
     """Builds Approximation instance from a given trace.
 
-    It has the same interface as variational approximation.
+    A DataTree trace must contain posterior draws in constrained space.
+    The model's transforms map draws to the value-variable space of the approximation.
     """
 
     has_logq = False
@@ -203,7 +208,6 @@ class EmpiricalGroup(Group):
 
     def __init_group__(self, group):
         super().__init_group__(group)
-        self._check_trace()
         if not self._check_user_params(spec_kw={"s": -1}):
             self.shared_params = self.create_shared_params(
                 trace=self._kwargs.get("trace", None),
@@ -223,27 +227,48 @@ class EmpiricalGroup(Group):
                 histogram = np.tile(start, (size, 1))
                 histogram += floatX(np.random.normal(0, jitter, histogram.shape))
         else:
-            histogram = np.empty((len(trace) * len(trace.chains), self.ddim))
-            i = 0
-            for t in trace.chains:
-                for j in range(len(trace)):
-                    histogram[i] = DictToArrayBijection.map(trace.point(j, t)).data
-                    i += 1
+            if isinstance(trace, MultiTrace):
+                warnings.warn(
+                    "Passing a MultiTrace to Empirical is deprecated. Pass a DataTree instead.",
+                    FutureWarning,
+                    stacklevel=2,
+                )
+                trace = to_inference_data(trace, model=self.model)
+            if not isinstance(trace, DataTree):
+                raise TypeError("Expected a DataTree or MultiTrace.")
+            if "posterior" not in trace:
+                raise ValueError("The trace must contain a posterior group.")
+            histogram = self._posterior_to_histogram(trace.posterior.dataset)
         histogram = floatX(histogram)
         return {"histogram": pytensor.shared(histogram, "histogram", shape=histogram.shape)}
 
-    def _check_trace(self):
-        trace = self._kwargs.get("trace", None)
-        if isinstance(trace, DataTree):
-            raise NotImplementedError(
-                "The `Empirical` approximation does not yet support `DataTree` inputs."
-                " Pass `pm.sample(return_inferencedata=False)` to get a `MultiTrace` to use with `Empirical`."
-                " Please help us to refactor: https://github.com/pymc-devs/pymc/issues/5884"
-            )
-        elif trace is not None and not all(
-            self.model.rvs_to_values[var].name in trace.varnames for var in self.group
-        ):
-            raise ValueError("trace has not all free RVs in the group")
+    def _posterior_to_histogram(self, posterior: Dataset) -> np.ndarray:
+        outputs = []
+        for rv in self.group:
+            transform = self.model.rvs_to_transforms[rv]
+            value = rv if transform is None else transform.forward(rv, *rv.owner.inputs)
+            shape = self.ordering[self.model.rvs_to_values[rv].name][2]
+            outputs.append(pt.specify_shape(value, shape).ravel())
+
+        free_rvs = self.model.free_RVs
+        dependencies = set(ancestors(outputs, blockers=set(free_rvs)))
+        inputs = [rv for rv in free_rvs if rv in dependencies]
+        names = [rv.name for rv in inputs]
+        missing = set(names).difference(posterior)
+        if missing:
+            raise ValueError(f"Missing posterior variables: {sorted(missing)}")
+
+        draws = {name: posterior[name] for name in names}
+        for name, data in draws.items():
+            dims = self.model.named_vars_to_dims.get(name)
+            if dims and None not in dims:
+                draws[name] = data.transpose("chain", "draw", *dims)
+        points, _ = dataset_to_point_list(draws, sample_dims=("chain", "draw"))
+        transform_point = self.model.compile_fn(pt.concatenate(outputs), inputs=inputs)
+        histogram = np.empty((len(points), self.ddim), dtype=pytensor.config.floatX)
+        for i, point in enumerate(points):
+            histogram[i] = transform_point(point)
+        return histogram
 
     def randidx(self, size=None):
         if size is None:

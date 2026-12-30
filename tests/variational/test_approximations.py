@@ -15,32 +15,86 @@
 import numpy as np
 import pytensor
 import pytest
+import xarray as xr
 
 import pymc as pm
 
 from pymc.pytensorf import floatX
 from pymc.variational.approximations import Empirical, MeanField
 from pymc.variational.operators import KL
-from tests import models
 
 
-def test_empirical_does_not_support_inference_data():
-    with models.another_simple_model():
-        step = pm.Metropolis()
-        trace = pm.sample(100, step=step, chains=1, tune=0, return_inferencedata=True)
-        with pytest.raises(NotImplementedError, match="return_inferencedata=False"):
-            Empirical(trace)
+def test_empirical_from_inference_data():
+    lower = np.array([[1.0, 2.0], [3.0, 4.0]])
+    offsets = np.array([[0.2, 0.4], [0.6, 0.8]])
+    probs = np.array([[[0.25, 0.75], [0.3, 0.7]], [[0.4, 0.6], [0.45, 0.55]]])
+    posterior = xr.Dataset(
+        {
+            "probs": (("chain", "draw", "category"), probs),
+            "value": (("draw", "chain"), (lower + offsets).T),
+            "lower": (("chain", "draw"), lower),
+            "unrelated": (("chain", "draw"), offsets),
+        }
+    )
+    with pm.Model():
+        bound = pm.HalfNormal("lower")
+        pm.Uniform("value", lower=bound, upper=bound + 1)
+        pm.Dirichlet("probs", a=np.ones(2))
+        emp = Empirical(xr.DataTree.from_dict({"posterior": posterior}))
+
+    expected = np.column_stack(
+        [
+            np.log(lower.ravel()),
+            np.log(offsets.ravel() / (1 - offsets.ravel())),
+            0.5 * np.log(probs[..., 0] / probs[..., 1]).ravel(),
+        ]
+    )
+    np.testing.assert_allclose(emp.histogram.eval(), expected, rtol=1e-5)
+    np.testing.assert_allclose(emp.mean.eval(), expected.mean(axis=0), atol=1e-6)
+
+
+def test_empirical_from_inference_data_respects_model_dims():
+    values = np.arange(8.0).reshape(1, 2, 2, 2)
+    posterior = xr.Dataset({"x": (("chain", "draw", "row", "col"), values)})
+    trace = xr.DataTree.from_dict({"posterior": posterior.transpose("chain", "draw", "col", "row")})
+    with pm.Model(coords={"row": range(2), "col": range(2)}):
+        pm.Normal("x", dims=("row", "col"))
+        emp = Empirical(trace)
+
+    np.testing.assert_array_equal(emp.histogram.eval(), values.reshape(2, 4))
+
+
+def test_empirical_invalid_inference_data():
+    with pm.Model():
+        pm.Normal("x")
+        with pytest.raises(ValueError, match="posterior"):
+            Empirical(xr.DataTree())
+        with pytest.raises(ValueError, match="x"):
+            Empirical(xr.DataTree.from_dict({"posterior": xr.Dataset()}))
 
 
 def test_empirical_from_trace():
-    with models.another_simple_model():
-        step = pm.Metropolis()
-        trace = pm.sample(100, step=step, chains=1, tune=0, return_inferencedata=False)
-        emp = Empirical(trace)
-        assert emp.histogram.shape[0].eval() == 100
-        trace = pm.sample(100, step=step, chains=4, tune=0, return_inferencedata=False)
-        emp = Empirical(trace)
-        assert emp.histogram.shape[0].eval() == 400
+    with pm.Model():
+        pm.HalfNormal("x")
+        pm.Normal("y", shape=2)
+        with pytest.warns(FutureWarning, match="return_inferencedata=False"):
+            trace = pm.sample(
+                5,
+                step=pm.Metropolis(),
+                chains=2,
+                cores=1,
+                tune=0,
+                return_inferencedata=False,
+                compute_convergence_checks=False,
+                random_seed=123,
+            )
+        with pytest.warns(FutureWarning, match="MultiTrace"):
+            legacy = Empirical(trace)
+        restored = Empirical(pm.to_inference_data(trace))
+
+    expected = np.column_stack((trace["x_log__"], trace["y"]))
+    np.testing.assert_allclose(legacy.histogram.eval(), expected, atol=1e-6)
+    np.testing.assert_allclose(restored.histogram.eval(), expected, atol=1e-6)
 
 
 def test_elbo():
