@@ -10,6 +10,7 @@ This submodule contains functions for MCMC and forward sampling.
    :toctree: generated/
 
    sample
+   start_sampling
    sample_prior_predictive
    sample_posterior_predictive
    draw

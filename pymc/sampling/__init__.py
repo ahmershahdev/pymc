@@ -22,7 +22,7 @@ from pymc.sampling.forward import (
     sample_prior_predictive,
     vectorize_over_posterior,
 )
-from pymc.sampling.mcmc import init_nuts, sample
+from pymc.sampling.mcmc import init_nuts, sample, start_sampling
 
 __all__ = (
     "compile_forward_sampling_function",
@@ -32,5 +32,6 @@ __all__ = (
     "sample",
     "sample_posterior_predictive",
     "sample_prior_predictive",
+    "start_sampling",
     "vectorize_over_posterior",
 )

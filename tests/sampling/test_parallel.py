@@ -17,6 +17,9 @@ import platform
 import sys
 import warnings
 
+from concurrent.futures import CancelledError
+from threading import Event
+
 import cloudpickle
 import numpy as np
 import pytensor
@@ -31,6 +34,101 @@ import pymc.sampling.parallel as ps
 
 from pymc.pytensorf import floatX
 from pymc.step_methods import CompoundStep
+
+
+class TestStartSampling:
+    @pytest.fixture
+    def model(self):
+        with pm.Model() as model:
+            pm.Normal("x")
+        return model
+
+    @pytest.fixture
+    def options(self):
+        return {
+            "draws": 5,
+            "tune": 2,
+            "chains": 1,
+            "cores": 1,
+            "random_seed": 123,
+            "progressbar": False,
+            "compute_convergence_checks": False,
+        }
+
+    def test_nonblocking(self, model, options):
+        entered, release = Event(), Event()
+        draws = []
+
+        def callback(trace, draw):
+            assert pm.modelcontext(None) is model
+            draws.append(draw.draw_idx)
+            entered.set()
+            assert release.wait(30)
+
+        with model:
+            expected = pm.sample(**options, nuts_sampler="pymc")
+            run = pm.start_sampling(**options, callback=callback)
+        try:
+            assert entered.wait(30)
+            assert not run.done()
+            with pytest.raises(TimeoutError):
+                run.result(timeout=0)
+        finally:
+            release.set()
+        result = run.result(timeout=30)
+        assert run.done()
+        assert draws == list(range(7))
+        np.testing.assert_array_equal(expected.posterior.x, result.posterior.x)
+
+    def test_cancel(self, model, options):
+        entered, release = Event(), Event()
+        draws = []
+
+        def callback(trace, draw):
+            draws.append(draw.draw_idx)
+            entered.set()
+            assert release.wait(30)
+
+        run = pm.start_sampling(model=model, callback=callback, **options)
+        try:
+            assert entered.wait(30)
+            run.cancel()
+        finally:
+            release.set()
+        with pytest.raises(CancelledError):
+            run.result(timeout=30)
+        assert run.done()
+        assert draws == [0]
+
+    def test_error(self, model, options):
+        def callback(trace, draw):
+            raise RuntimeError("bad draw")
+
+        run = pm.start_sampling(model=model, callback=callback, **options)
+        with pytest.raises(RuntimeError, match="bad draw"):
+            run.result(timeout=30)
+        assert run.done()
+
+    def test_context_exit(self, model, options):
+        with pytest.raises(RuntimeError, match="caller"):
+            with pm.start_sampling(model=model, **options) as run:
+                raise RuntimeError("caller")
+        assert run.done()
+
+    def test_setup_error(self, model, options):
+        with pytest.raises(ValueError, match="random_seed"):
+            with pm.start_sampling(model=model, **(options | {"random_seed": -1})):
+                pass
+
+    def test_reject_population(self, model):
+        with model:
+            step = pm.DEMetropolis()
+            with pytest.raises(ValueError, match="population"):
+                pm.start_sampling(step=step)
+
+    def test_reject_external(self, model):
+        with pytest.raises(ValueError, match="nuts_sampler"):
+            pm.start_sampling(model=model, nuts_sampler="numpyro")
 
 
 def test_context():

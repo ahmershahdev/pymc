@@ -25,6 +25,8 @@ import time
 import warnings
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from threading import Event
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -121,6 +123,7 @@ sys.setrecursionlimit(10000)
 __all__ = [
     "init_nuts",
     "sample",
+    "start_sampling",
 ]
 
 Step: TypeAlias = BlockedStep | CompoundStep
@@ -1217,6 +1220,104 @@ def sample(
         model=model,
         quiet=quiet,
     )
+
+
+class SamplingRun:
+    """A running native sampler returned by :func:`start_sampling`."""
+
+    def __init__(self, future: Future, stop: Event):
+        self._future = future
+        self._stop = stop
+
+    def done(self) -> bool:
+        """Return whether sampling has finished, failed or been cancelled."""
+        return self._future.done()
+
+    def cancel(self) -> None:
+        """Request cancellation at the next draw boundary."""
+        self._stop.set()
+
+    def result(self, timeout: float | None = None) -> DataTree | MultiTrace | ZarrTrace:
+        """Wait up to timeout seconds for the result, propagating errors or cancellation."""
+        return self._future.result(timeout)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.cancel()
+        if exc_type is None:
+            with contextlib.suppress(CancelledError):
+                self.result()
+        else:
+            self._future.exception()
+
+
+def start_sampling(
+    draws: int = 1000,
+    *,
+    model: Model | None = None,
+    callback: SamplingIteratorCallback | None = None,
+    **kwargs,
+) -> SamplingRun:
+    """Run native :func:`sample` in a background thread.
+
+    Accepts the same arguments as ``sample``, except that population steps and
+    external NUTS samplers do not support the per-draw cancellation callback.
+    Defaults to one core, no progress bar and no process-wide BLAS limit.
+    Parallel chains use spawn unless another non-fork context is specified.
+
+    The worker uses the current model and calls the callback on its own thread.
+    Do not change the model, its data or the step method until the run finishes.
+    Call ``result()`` to collect the samples or raise the worker's exception.
+    Cancellation is cooperative. If the request reaches a draw boundary,
+    ``result()`` raises ``concurrent.futures.CancelledError``. Exiting a
+    context requests cancellation and waits for cleanup.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        with pm.Model():
+            pm.Normal("x")
+            run = pm.start_sampling(random_seed=42)
+
+        idata = run.result()
+    """
+    sampling_model = modelcontext(model)
+    if kwargs.get("nuts_sampler") not in (None, "pymc"):
+        raise ValueError("start_sampling requires nuts_sampler='pymc'")
+    step = kwargs.get("step")
+    if step is not None:
+        steps = step if isinstance(step, Sequence) else [step]
+        if any(isinstance(s, PopulationArrayStepShared) for st in steps for s in flatten_steps(st)):
+            raise ValueError("start_sampling does not support population step methods")
+
+    kwargs.setdefault("cores", 1)
+    kwargs.setdefault("progressbar", False)
+    kwargs.setdefault("blas_cores", None)
+    if kwargs.get("mp_ctx") is None:
+        kwargs["mp_ctx"] = "spawn"
+    elif _initialize_multiprocessing_context(kwargs["mp_ctx"]).get_start_method() == "fork":
+        raise ValueError("Cannot fork sampling processes from a background thread")
+
+    stop = Event()
+
+    def on_draw(trace, draw):
+        if callback is not None and not stop.is_set():
+            callback(trace=trace, draw=draw)
+        if stop.is_set():
+            raise CancelledError()
+
+    def run():
+        with sampling_model:
+            return sample(draws, callback=on_draw, **kwargs)
+
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pymc-sampling")
+    try:
+        return SamplingRun(executor.submit(run), stop)
+    finally:
+        executor.shutdown(wait=False)
 
 
 def setup_cores_blas_cores(
