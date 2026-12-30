@@ -86,6 +86,12 @@ class MeanFieldGroup(Group):
         rho1 = np.zeros((self.ddim,))
 
         if start_sigma is not None:
+            unknown = start_sigma.keys() - self.ordering.keys()
+            if unknown:
+                raise ValueError(
+                    f"Unknown variable names in start_sigma: {sorted(unknown)}. "
+                    f"Use the value variable names: {list(self.ordering)}."
+                )
             for name, slice_, *_ in self.ordering.values():
                 sigma = start_sigma.get(name)
                 if sigma is not None:

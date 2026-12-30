@@ -161,6 +161,22 @@ def test_elbo_beta_kl(aux_total_size):
         )
 
 
+@pytest.mark.parametrize("name", ["sigma", "typo"])
+def test_advi_rejects_unknown_start_sigma(name):
+    with pm.Model():
+        pm.HalfNormal("sigma")
+        with pytest.raises(ValueError, match=f"start_sigma.*'{name}'"):
+            pm.ADVI(start_sigma={name: 0.5})
+
+
+def test_advi_partial_start_sigma():
+    with pm.Model():
+        pm.Normal("mu")
+        pm.HalfNormal("sigma")
+        approx = pm.ADVI(start_sigma={"sigma_log__": 0.5}).approx
+    np.testing.assert_allclose(approx.std.eval(), [np.log(2), 0.5])
+
+
 def test_seeding_advi_fit():
     with pm.Model():
         x = pm.Normal("x", 0, 10, initval="prior")
