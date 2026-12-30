@@ -62,6 +62,10 @@ class Slice(ArrayStepShared):
         proceed when this budget is exhausted, even if an endpoint is still inside
         the slice. The budget applies during both tuning and sampling. Set to 1 to
         disable stepping out.
+    record_width : bool, default False
+        Record the slice widths after each draw as one sampler statistic per
+        value variable. For example, ``slice_width_x`` has the same shape as
+        the value variable ``x``.
     rng: RandomGenerator
         An object that can produce be used to produce the step method's
         :py:class:`~numpy.random.Generator` object. Refer to
@@ -92,6 +96,7 @@ class Slice(ArrayStepShared):
         tune=True,
         model=None,
         max_steps: int = 100,
+        record_width: bool = False,
         rng=None,
         initial_point: PointType | None = None,
         compile_kwargs: dict | None = None,
@@ -112,6 +117,16 @@ class Slice(ArrayStepShared):
 
         if initial_point is None:
             initial_point = model.initial_point()
+
+        self.record_width = record_width
+        if record_width:
+            self.stats_dtypes_shapes = self.stats_dtypes_shapes.copy()
+            self.stats_dtypes = [self.stats_dtypes[0].copy()]
+            for var in vars:
+                name = f"slice_width_{var.name}"
+                shape = initial_point[var.name].shape
+                self.stats_dtypes_shapes[name] = (self.w.dtype, list(shape))
+                self.stats_dtypes[0][name] = np.dtype((self.w.dtype, shape))
 
         shared = make_shared_replacements(initial_point, vars, model)
         [logp], raveled_inp = join_nonshared_inputs(
@@ -192,6 +207,12 @@ class Slice(ArrayStepShared):
             "nstep_out": nstep_out,
             "nstep_in": nstep_in,
         }
+
+        if self.record_width:
+            offset = 0
+            for name, shape, size, _ in apoint.point_map_info:
+                stats[f"slice_width_{name}"] = self.w[offset : offset + size].reshape(shape).copy()
+                offset += size
 
         return RaveledVars(q, apoint.point_map_info), [stats]
 

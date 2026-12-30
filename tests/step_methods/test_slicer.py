@@ -15,6 +15,9 @@
 import numpy as np
 import pytest
 
+import pymc as pm
+
+from pymc.step_methods import CompoundStep
 from pymc.step_methods.slicer import Slice
 from tests import sampler_fixtures as sf
 from tests.helpers import RVsAssignmentStepsTester, StepMethodTester
@@ -50,3 +53,71 @@ class TestRVsAssignmentSlicer(RVsAssignmentStepsTester):
     @pytest.mark.parametrize("step, step_kwargs", [(Slice, {})])
     def test_continuous_steps(self, step, step_kwargs):
         self.continuous_steps(step, step_kwargs)
+
+
+@pytest.mark.parametrize("shape", [(), (3,), (2, 2)])
+def test_record_slice_width(shape):
+    with pm.Model() as model:
+        pm.Normal("x", shape=shape)
+        step = Slice(record_width=True, rng=42)
+        plain = Slice(rng=42)
+        point = model.initial_point()
+
+    point, (stats,) = step.step(point)
+    assert stats["slice_width_x"].shape == point["x"].shape
+    np.testing.assert_array_equal(stats["slice_width_x"], step.w.reshape(shape))
+    assert not np.shares_memory(stats["slice_width_x"], step.w)
+    step.stop_tuning()
+    _, (frozen,) = step.step(point)
+    np.testing.assert_array_equal(frozen["slice_width_x"], stats["slice_width_x"])
+    assert "slice_width_x" not in plain.stats_dtypes_shapes
+    assert "slice_width_x" not in plain.step(point)[1][0]
+
+
+def test_slice_width_trace():
+    with pm.Model():
+        pm.Normal("x", shape=3)
+        with pytest.warns(FutureWarning, match="return_inferencedata=False"):
+            trace = pm.sample(
+                draws=4,
+                tune=2,
+                chains=1,
+                cores=1,
+                step=Slice(record_width=True),
+                random_seed=42,
+                return_inferencedata=False,
+                compute_convergence_checks=False,
+                progressbar=False,
+            )
+
+    widths = trace.get_sampler_stats("slice_width_x")
+    assert widths.shape == (4, 3)
+    assert np.all(widths > 0)
+    np.testing.assert_array_equal(widths, np.broadcast_to(widths[0], widths.shape))
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_slice_width_multiple_variables(blocked):
+    with pm.Model():
+        pm.Normal("x")
+        pm.Normal("y", shape=3)
+        step = Slice(record_width=True, blocked=blocked)
+        assert isinstance(step, CompoundStep) == (not blocked)
+        idata = pm.sample(
+            draws=4,
+            tune=2,
+            chains=1,
+            cores=1,
+            step=step,
+            random_seed=42,
+            compute_convergence_checks=False,
+            progressbar=False,
+        )
+
+    stats = idata.sample_stats
+    assert stats["slice_width_x"].shape == (1, 4)
+    assert stats["slice_width_y"].shape == (1, 4, 3)
+    for var in ("x", "y"):
+        widths = stats[f"slice_width_{var}"].values
+        assert np.all(widths > 0)
+        np.testing.assert_array_equal(widths, np.broadcast_to(widths[:, :1], widths.shape))
