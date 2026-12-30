@@ -24,6 +24,7 @@ import pymc as pm
 from pymc.exceptions import SamplingError
 from pymc.pytensorf import floatX
 from pymc.step_methods.hmc import NUTS
+from pymc.step_methods.hmc.integration import IntegrationError
 from tests import sampler_fixtures as sf
 from tests.helpers import RVsAssignmentStepsTester, StepMethodTester
 
@@ -160,6 +161,7 @@ class TestNutsCheckTrace:
             "step_size",
             "step_size_bar",
             "tree_size",
+            "n_grad_evals",
             "perf_counter_diff",
             "perf_counter_start",
             "process_time_diff",
@@ -236,3 +238,41 @@ def test_nuts_rejects_invalid_target_accept(target_accept):
         pm.Normal("x")
         with pytest.raises(ValueError, match="target_accept must be in"):
             pm.NUTS(target_accept=target_accept)
+
+
+@pytest.mark.parametrize("max_depth", [1, 4])
+def test_gradient_evaluations_per_draw(monkeypatch, max_depth):
+    with pm.Model() as model:
+        pm.Normal("x")
+        step = NUTS(max_treedepth=max_depth, early_max_treedepth=max_depth, rng=42)
+        point = model.initial_point()
+
+    calls = 0
+    evaluate = step.integrator._logp_dlogp_func
+
+    def count_gradient(*args):
+        nonlocal calls
+        calls += 1
+        return evaluate(*args)
+
+    monkeypatch.setattr(step.integrator, "_logp_dlogp_func", count_gradient)
+    for _ in range(3):
+        calls = 0
+        point, (stats,) = step.step(point)
+        assert stats["n_grad_evals"] == calls
+        assert calls == stats["tree_size"] + 1
+
+
+def test_gradient_evaluations_failed_step(monkeypatch):
+    with pm.Model() as model:
+        pm.Normal("x")
+        step = NUTS(rng=42)
+        point = model.initial_point()
+
+    def fail_before_gradient(*args, **kwargs):
+        raise IntegrationError("failed before evaluating gradient")
+
+    monkeypatch.setattr(step.integrator, "step", fail_before_gradient)
+    _, (stats,) = step.step(point)
+    assert stats["diverging"]
+    assert stats["n_grad_evals"] == 1

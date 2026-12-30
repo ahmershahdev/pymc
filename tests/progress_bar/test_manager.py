@@ -22,7 +22,7 @@ from pymc.progress_bar import MCMCProgressBarManager, SMCProgressBarManager
 from pymc.smc.kernels import IMH
 from pymc.step_methods import CompoundStep
 
-NUTS_DUMMY_STATS = [{"divergences": 0, "step_size": 0.5, "tree_size": 7}]
+NUTS_DUMMY_STATS = [{"divergences": 0, "step_size": 0.5, "tree_size": 7, "n_grad_evals": 8}]
 
 
 @pytest.fixture

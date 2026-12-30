@@ -68,6 +68,7 @@ class NUTS(BaseHMC):
     - `max_energy_change`: The maximum difference in energy along the
       whole trajectory.
     - `depth`: The depth of the tree that was used to generate this sample
+    - `n_grad_evals`: Gradient evaluations for this draw, including the initial state.
     - `tree_size`: The number of leafs of the sampling tree, when the
       sample was accepted. This is usually a bit less than
       `2 ** depth`. If the tree size is large, the sampler is
@@ -113,6 +114,7 @@ class NUTS(BaseHMC):
         "mean_tree_accept": (np.float64, []),
         "step_size_bar": (np.float64, []),
         "tree_size": (np.float64, []),
+        "n_grad_evals": (np.int64, []),
         "diverging": (bool, []),
         "divergences": (int, []),
         "energy_error": (np.float64, []),
@@ -221,6 +223,7 @@ class NUTS(BaseHMC):
             reached_max_treedepth = not self.tune
 
         stats = tree.stats()
+        stats["n_grad_evals"] = self.integrator.n_grad_evals
         stats["reached_max_treedepth"] = reached_max_treedepth
         return HMCStepData(tree.proposal, stats["mean_tree_accept"], divergence_info, stats)
 
@@ -236,13 +239,13 @@ class NUTS(BaseHMC):
         columns = [
             TextColumn("{task.fields[divergences]}", table_column=Column("Divergences", ratio=1)),
             TextColumn("{task.fields[step_size]:0.3f}", table_column=Column("Step size", ratio=1)),
-            TextColumn("{task.fields[tree_size]}", table_column=Column("Grad evals", ratio=1)),
+            TextColumn("{task.fields[n_grad_evals]}", table_column=Column("Grad evals", ratio=1)),
         ]
 
         stats = {
             "divergences": [0] * n_chains,
             "step_size": [0] * n_chains,
-            "tree_size": [0] * n_chains,
+            "n_grad_evals": [0] * n_chains,
         }
 
         return columns, stats
@@ -250,7 +253,7 @@ class NUTS(BaseHMC):
     @staticmethod
     def _make_progressbar_update_functions():
         def update_stats(stats):
-            return {key: stats[key] for key in ("divergences", "step_size", "tree_size")} | {
+            return {key: stats[key] for key in ("divergences", "step_size", "n_grad_evals")} | {
                 "failing": stats["divergences"] > 0,
             }
 

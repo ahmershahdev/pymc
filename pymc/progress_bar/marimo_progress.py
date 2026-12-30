@@ -183,6 +183,7 @@ class MarimoProgressBackend:
             "diverging": "Divergences",
             "step_size": "Step size",
             "tree_size": "Grad evals",
+            "n_grad_evals": "Grad evals",
             "tree_depth": "Tree depth",
             "n_steps": "Grad evals",
             "energy_error": "Energy error",

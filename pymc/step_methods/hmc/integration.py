@@ -58,6 +58,7 @@ class CpuLeapfrogIntegrator:
                 return pytensor_function(*unraveled_q)
 
         self._logp_dlogp_func = func
+        self.n_grad_evals = 0
         self._dtype = logp_dlogp_func.dtype
         if self._potential.dtype != self._dtype:
             raise ValueError(
@@ -67,6 +68,7 @@ class CpuLeapfrogIntegrator:
 
     def compute_state(self, q: RaveledVars, p: np.ndarray):
         """Compute Hamiltonian functions using a position and momentum."""
+        self.n_grad_evals = 1
         logp, dlogp = self._logp_dlogp_func(q.data, q.point_map_info)
 
         v = self._potential.velocity(p, out=None)
@@ -126,6 +128,7 @@ class CpuLeapfrogIntegrator:
         # q_new = q + epsilon * v_new
         axpy(v_new, q_new, a=epsilon)
 
+        self.n_grad_evals += 1
         logp, q_new_grad = self._logp_dlogp_func(q_new, q.point_map_info)
 
         # p_new = p_new + dt * q_new_grad
