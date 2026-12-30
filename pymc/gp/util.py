@@ -221,11 +221,13 @@ def plot_gp_dist(
     colors = (percs - np.min(percs)) / (np.max(percs) - np.min(percs))
     samples = samples.T
     x = x.flatten()
-    for i, p in enumerate(percs[::-1]):
-        upper = np.percentile(samples, p, axis=1)
-        lower = np.percentile(samples, 100 - p, axis=1)
-        color_val = colors[i]
-        ax.fill_between(x, upper, lower, color=cmap(color_val), alpha=fill_alpha, **fill_kwargs)
+    lower, upper = np.percentile(samples, [100 - percs, percs], axis=1)
+    ax.fill_between(x, lower[0], upper[0], color=cmap(colors[-1]), alpha=fill_alpha, **fill_kwargs)
+    for i, color_val in enumerate(colors[-2::-1], start=1):
+        for bounds in (lower, upper):
+            ax.fill_between(
+                x, bounds[i - 1], bounds[i], color=cmap(color_val), alpha=fill_alpha, **fill_kwargs
+            )
     if plot_samples:
         # plot a few samples
         idx = np.random.randint(0, samples.shape[1], 30)

@@ -44,6 +44,27 @@ class TestPlotGP:
         plt.close()
         pass
 
+    @pytest.mark.parametrize("alpha", [0.0, 0.4])
+    def test_interval_opacity(self, alpha):
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots()
+        try:
+            samples = np.tile(np.arange(101)[:, None], (1, 3))
+            pm.gp.util.plot_gp_dist(
+                ax, x=np.arange(3), samples=samples, plot_samples=False, fill_alpha=alpha
+            )
+            for y in (1.5, 50, 98.5):
+                bands = [
+                    band
+                    for band in ax.collections
+                    if any(path.contains_point((0.5, y)) for path in band.get_paths())
+                ]
+                assert len(bands) == 1
+                assert bands[0].get_alpha() == alpha
+        finally:
+            plt.close(fig)
+
     def test_plot_gp_dist_warn_nan(self):
         """Test that the plotting helper works with the stated input shapes."""
         import matplotlib.pyplot as plt
