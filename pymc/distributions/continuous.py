@@ -74,7 +74,6 @@ from pytensor.utils import lazy_scipy_module
 
 from pymc.distributions import transforms
 from pymc.distributions.dist_math import (
-    SplineWrapper,
     check_icdf_parameters,
     check_icdf_value,
     check_parameters,
@@ -3922,23 +3921,10 @@ class Interpolated(BoundedContinuous):
         return support_point
 
     def logp(value, x_points, pdf_points, cdf_points):
-        # x_points and pdf_points are expected to be non-symbolic arrays wrapped
-        # within a tensor.constant. We use the .data method to retrieve them.
-        # Squeeze to 1-D in case size broadcasting prepended length-1 batch dims;
-        # the spline is always defined over a single set of points, and scipy's
-        # integral bounds must be 0-dimensional.
-        x_points_data = np.squeeze(x_points.data)
-        pdf_points_data = np.squeeze(pdf_points.data)
-        interp = interpolate.InterpolatedUnivariateSpline(
-            x_points_data, pdf_points_data, k=1, ext="zeros"
-        )
-        Z = interp.integral(x_points_data[0], x_points_data[-1])
-
-        # interp and Z are converted to symbolic variables here
-        interp_op = SplineWrapper(interp)
-        Z = pt.constant(Z)
-
-        return pt.log(interp_op(value) / Z)
+        x = x_points.squeeze()
+        pdf = pdf_points.squeeze()
+        density = pt.interpolate1d(x, pdf)(value)
+        return pt.switch((value < x[0]) | (value > x[-1]), -np.inf, pt.log(density))
 
 
 @_default_transform.register(Interpolated)

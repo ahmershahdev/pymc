@@ -1033,6 +1033,23 @@ class TestMatchesScipy:
             lambda q, mu, sigma: floatX(st.moyal.ppf(q, mu, sigma)),
         )
 
+    @pytest.mark.parametrize("mode", ["FAST_RUN", "JAX", "NUMBA"])
+    def test_interpolated_logp_and_gradient(self, mode):
+        if mode != "FAST_RUN":
+            pytest.importorskip(mode.lower())
+
+        x = np.array([0.0, 1.0, 3.0])
+        pdf = np.array([1.0, 3.0, 2.0])
+        with pm.Model() as model:
+            pm.Interpolated("x", x, pdf, default_transform=None, shape=6)
+
+        fn = model.compile_fn(
+            [model.logp(sum=False)[0], model.dlogp()], inputs=model.value_vars, mode=mode
+        )
+        logp, grad = fn({"x": np.array([-1.0, 0.0, 0.5, 2.0, 3.0, 4.0])})
+        np.testing.assert_allclose(np.exp(logp), np.array([0, 1, 2, 2.5, 2, 0]) / 7)
+        np.testing.assert_allclose(grad[2:4], [1.0, -0.2])
+
     def test_interpolated(self):
         for mu in R.vals:
             for sigma in Rplus.vals:
