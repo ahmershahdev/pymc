@@ -2686,6 +2686,14 @@ def test_inverse_gamma_default_beta_with_conflicting_mu():
         pm.Beta.dist(alpha=2.0, beta=3.0, nu=8.0)
 
 
+def test_beta_conflicting_sigma_and_nu():
+    import pymc.dims as pmd
+
+    for module in (pm, pmd):
+        with pytest.raises(ValueError, match="Incompatible parameterization"):
+            module.Beta.dist(mu=0.5, sigma=0.1, nu=10.0)
+
+
 def test_valid_shape_and_mean_parameters():
     import pymc.dims as pmd
 

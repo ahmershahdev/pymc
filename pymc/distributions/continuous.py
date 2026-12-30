@@ -1228,6 +1228,8 @@ class Beta(UnitContinuous):
 
     @classmethod
     def get_alpha_beta(self, alpha=None, beta=None, mu=None, sigma=None, nu=None):
+        if sigma is not None and nu is not None:
+            raise ValueError("Incompatible parameterization. Cannot specify both sigma and nu.")
         if (alpha is not None or beta is not None) and (
             mu is not None or sigma is not None or nu is not None
         ):
