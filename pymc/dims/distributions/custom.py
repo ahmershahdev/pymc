@@ -165,7 +165,7 @@ class CustomDist(DimDistribution):
             if logp is None:
                 # Match the lazy failure of pm.CustomDist when the logp is requested
                 logp = default_not_implemented(class_name, "logp")
-            dist_fn = partial(_non_random_dist, dtype=dtype, class_name=class_name)
+            dist_fn: Callable = partial(_non_random_dist, dtype=dtype, class_name=class_name)
         else:
             dist_fn = dist
 
